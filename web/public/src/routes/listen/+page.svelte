@@ -78,7 +78,8 @@
 	</ListenGate>
 </main>
 
-<!-- Always in the DOM, so one element keeps the autoplay permission across songs. -->
+<!-- Always in the DOM, so it keeps the autoplay permission across songs. The player
+     adds a second one, not in the DOM, for the next song; the two take turns. -->
 <audio {@attach listenPlayer.attach} preload="auto"></audio>
 
 <footer

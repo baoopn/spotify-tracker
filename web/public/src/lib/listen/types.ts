@@ -36,6 +36,32 @@ export type ListenAudio = {
 	reason: ListenAudioReason | null;
 };
 
+/**
+ * Why there is no next song to load:
+ * idle                  nothing is playing
+ * storage_unconfigured  S3 is not set up
+ * not_yet               paused, or too much of the current song left
+ * none                  no known next song (or the list is old)
+ * not_found             no file for the next song
+ * unavailable           storage did not answer
+ */
+export type ListenNextReason = ListenAudioReason | 'not_yet' | 'none';
+
+/**
+ * GET /api/v1/listen/audio/next (Clerk session token). `reason` is null exactly
+ * when `url` is set; `track_id` is null without a `url`.
+ */
+export type ListenAudioNext = {
+	/** The current song this answer is for; null only when idle. */
+	for_track_id: string | null;
+	track_id: string | null;
+	url: string | null;
+	/** RFC 3339. */
+	expires_at: string | null;
+	content_type: string | null;
+	reason: ListenNextReason | null;
+};
+
 /** One counted play in a listener's history (GET /api/v1/listen/history). */
 export type ListenPlay = {
 	id: number;

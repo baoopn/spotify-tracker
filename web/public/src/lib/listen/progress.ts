@@ -51,6 +51,7 @@ export class ProgressTracker {
 	}
 
 	attach(el: HTMLAudioElement, counting: () => string | null): () => void {
+		this.#last = null;
 		const onTime = () => {
 			const id = counting();
 			const t = el.currentTime;

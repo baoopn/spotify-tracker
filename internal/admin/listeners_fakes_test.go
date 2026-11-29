@@ -2,6 +2,7 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"sync"
@@ -20,7 +21,9 @@ type fakeListeners struct {
 	touches int
 	audit   fakeAuditor
 	// beforeAccept runs inside AcceptListener before the update (races).
-	beforeAccept func()
+	beforeAccept  func()
+	beforeRegrant func()
+	beforeSet     func()
 	// history is returned by ListenerHistory, keyed by listener ID.
 	history map[int64][]store.ListenPlay
 }
@@ -76,11 +79,14 @@ func (f *fakeListeners) CreateListener(_ context.Context, n store.NewListener) (
 	return l, nil
 }
 
-func (f *fakeListeners) SetListenerInvitation(_ context.Context, id int64, inv string) (store.Listener, error) {
+func (f *fakeListeners) SetListenerInvitation(_ context.Context, id int64, email, inv string) (store.Listener, error) {
+	if f.beforeSet != nil {
+		f.beforeSet()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for i, l := range f.rows {
-		if l.ID == id && l.Status == store.ListenerInvited {
+		if l.ID == id && l.Status == store.ListenerInvited && l.Email == email {
 			f.rows[i].ClerkInvitationID = &inv
 			return f.rows[i], nil
 		}
@@ -108,6 +114,43 @@ func (f *fakeListeners) RevokeListener(_ context.Context, id int64) (store.Liste
 	return store.Listener{}, domain.ErrNotFound
 }
 
+func (f *fakeListeners) RegrantListener(_ context.Context, id int64, g store.Regrant) (store.Listener, error) {
+	if f.beforeRegrant != nil {
+		f.beforeRegrant()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	l, err := f.get(id)
+	if err != nil {
+		return l, err
+	}
+	if l.Status != store.ListenerRevoked {
+		return store.Listener{}, store.ErrListenerNotRevoked
+	}
+	user := l.ClerkUserID
+	if !g.Active {
+		user = g.ClerkUserID
+	}
+	if _, dup := f.live(func(o store.Listener) bool {
+		return o.Email == l.Email || (user != nil && o.ClerkUserID != nil && *o.ClerkUserID == *user)
+	}); dup {
+		return store.Listener{}, store.ErrListenerExists
+	}
+	for i := range f.rows {
+		if r := &f.rows[i]; r.ID == id {
+			r.RevokedAt = nil
+			if r.Status = store.ListenerActive; !g.Active {
+				r.Status, r.AcceptedAt, r.ClerkUserID, r.ClerkInvitationID = store.ListenerInvited, nil, g.ClerkUserID, g.ClerkInvitationID
+			}
+			if r.Status == store.ListenerActive && (r.ClerkUserID == nil || r.AcceptedAt == nil) {
+				return store.Listener{}, errors.New("check constraint")
+			}
+			return *r, nil
+		}
+	}
+	return store.Listener{}, domain.ErrNotFound
+}
+
 func (f *fakeListeners) ListenerForUser(_ context.Context, userID, email string) (store.Listener, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -126,14 +169,15 @@ func (f *fakeListeners) ListenerForUser(_ context.Context, userID, email string)
 	return store.Listener{}, domain.ErrNotFound
 }
 
-func (f *fakeListeners) AcceptListener(_ context.Context, id int64, userID string) (store.Listener, bool, error) {
+func (f *fakeListeners) AcceptListener(_ context.Context, id int64, userID, email string) (store.Listener, bool, error) {
 	if f.beforeAccept != nil {
 		f.beforeAccept()
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	for i, l := range f.rows {
-		if l.ID == id && l.Status == store.ListenerInvited && (l.ClerkUserID == nil || *l.ClerkUserID == userID) {
+		if l.ID == id && l.Status == store.ListenerInvited &&
+			(l.ClerkUserID == nil && l.Email == strings.ToLower(email) || l.ClerkUserID != nil && *l.ClerkUserID == userID) {
 			now := time.Now()
 			f.rows[i].Status, f.rows[i].ClerkUserID, f.rows[i].AcceptedAt, f.rows[i].LastSeenAt = store.ListenerActive, &userID, &now, &now
 			return f.rows[i], true, nil
@@ -174,15 +218,27 @@ type fakeClerk struct {
 	revoked   []string
 	setRoles  []string
 	n         int
+	notified  []bool // Invite's notify, per call
+	noLink    bool   // Invite returns no link
 }
 
-func (c *fakeClerk) Invite(_ context.Context, email, redirect string) (string, error) {
+// inviteLink is the (secret) link of the fake's nth invitation.
+func inviteLink(n int) string {
+	return "https://clerk.example.com/v1/tickets/accept?ticket=secret-" + strconv.Itoa(n)
+}
+
+func (c *fakeClerk) Invite(_ context.Context, email, redirect string, notify bool) (string, string, error) {
 	if c.inviteErr != nil {
-		return "", c.inviteErr
+		return "", "", c.inviteErr
 	}
 	c.n++
+	c.notified = append(c.notified, notify)
 	c.invites = append(c.invites, email+" "+redirect)
-	return "inv_" + string(rune('0'+c.n)), nil
+	link := inviteLink(c.n)
+	if c.noLink {
+		link = ""
+	}
+	return "inv_" + string(rune('0'+c.n)), link, nil
 }
 
 func (c *fakeClerk) RevokeInvitation(_ context.Context, id string) error {

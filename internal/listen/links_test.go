@@ -1,0 +1,204 @@
+package listen
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/baoopn/spotify-tracker/internal/store"
+)
+
+type fakeLinkStore struct {
+	calls     []string // in order, with the directory's
+	claimable error
+	claim     error
+	result    store.ClaimedLink
+	got       store.LinkClaim
+	audits    []string
+}
+
+func (f *fakeLinkStore) LinkClaimable(_ context.Context, _ []byte, _ string, maxClaims int) error {
+	f.calls = append(f.calls, "claimable")
+	if maxClaims != LinkMaxClaims {
+		return errors.New("wrong limit")
+	}
+	return f.claimable
+}
+
+func (f *fakeLinkStore) ClaimListenerLink(_ context.Context, c store.LinkClaim, _ int) (store.ClaimedLink, error) {
+	f.calls = append(f.calls, "claim")
+	f.got = c
+	if c.Refuse {
+		return store.ClaimedLink{}, store.ErrLinkEmail
+	}
+	return f.result, f.claim
+}
+
+func (f *fakeLinkStore) Audit(_ context.Context, actor, action string, detail any, ip string) error {
+	raw, _ := json.Marshal(detail)
+	f.audits = append(f.audits, actor+" "+action+" "+string(raw)+ip)
+	return nil
+}
+
+type fakeDirectory struct {
+	db        *fakeLinkStore
+	acc       LinkAccounts
+	lookupErr error
+	createErr error
+	revokeErr error
+}
+
+func (d *fakeDirectory) Lookup(context.Context, string) (LinkAccounts, error) {
+	d.db.calls = append(d.db.calls, "lookup")
+	return d.acc, d.lookupErr
+}
+
+func (d *fakeDirectory) Create(_ context.Context, email string) error {
+	d.db.calls = append(d.db.calls, "create "+email)
+	return d.createErr
+}
+
+func (d *fakeDirectory) RevokeInvitation(_ context.Context, id string) error {
+	d.db.calls = append(d.db.calls, "revoke "+id)
+	return d.revokeErr
+}
+
+type linksHarness struct {
+	l    *Links
+	db   *fakeLinkStore
+	dir  *fakeDirectory
+	rate *memRate
+	in   ClaimInput
+	logs *bytes.Buffer
+}
+
+func newTestLinks(t *testing.T) *linksHarness {
+	t.Helper()
+	db := &fakeLinkStore{result: store.ClaimedLink{LinkID: 3, ListenerID: 9}}
+	h := &linksHarness{db: db, dir: &fakeDirectory{db: db}, rate: &memRate{m: map[string]int64{}}, logs: &bytes.Buffer{}}
+	now := time.Date(2026, 11, 28, 12, 40, 0, 0, time.UTC)
+	h.l = &Links{db: db, clerk: h.dir, log: slog.New(slog.NewTextHandler(h.logs, nil)),
+		gate: gate{rate: h.rate, now: func() time.Time { return now }}}
+	token, hash, err := NewLinkToken()
+	if err != nil || len(token) != 43 || len(hash) != 32 {
+		t.Fatalf("token length %d, hash %d, %v", len(token), len(hash), err)
+	}
+	h.in = ClaimInput{Token: token, Email: "ann@example.com", ClientHash: "h"}
+	return h
+}
+
+func TestClaimNewAccount(t *testing.T) {
+	h := newTestLinks(t)
+	ctx := context.Background()
+	old := "inv_1"
+	h.db.result.OldInvitationID = &old
+	h.dir.revokeErr = errors.New("clerk down") // only logged
+	if err := h.l.Claim(ctx, h.in); err != nil {
+		t.Fatal(err)
+	}
+	// The link is checked before the email is looked up, and nothing is
+	// created before the claim is stored.
+	if got := strings.Join(h.db.calls, ","); got != "claimable,lookup,claim,revoke inv_1,create ann@example.com" {
+		t.Errorf("calls = %s", got)
+	}
+	if !bytes.Equal(h.db.got.TokenHash, hashToken(h.in.Token)) {
+		t.Error("not looked up by hash")
+	}
+	if len(h.db.audits) != 1 || h.db.audits[0] != `ann@example.com listener.link_claimed {"id":3,"listener_id":9}` {
+		t.Errorf("audits = %v", h.db.audits)
+	}
+	// A repeat of the same email is not audited again, and retries Clerk.
+	h.db.result.Again, h.dir.createErr = true, ErrAccountsUnavailable
+	if err := h.l.Claim(ctx, h.in); !errors.Is(err, ErrAccountsUnavailable) || len(h.db.audits) != 1 {
+		t.Errorf("repeat = %v, audits %d", err, len(h.db.audits))
+	}
+	for k := range h.rate.m {
+		if !strings.HasPrefix(k, "spotify-tracker:listen:claims:rate:h:") {
+			t.Errorf("rate key = %q", k)
+		}
+	}
+	if strings.Contains(h.logs.String(), h.in.Token) || strings.Contains(strings.Join(h.db.audits, ""), h.in.Token) {
+		t.Error("the token was logged or audited")
+	}
+}
+
+func TestClaimRefusals(t *testing.T) {
+	boom := errors.New("boom")
+	for _, c := range []struct {
+		name  string
+		mut   func(*linksHarness)
+		want  error
+		calls string
+	}{
+		{"bad token", func(h *linksHarness) { h.in.Token = "nope" }, ErrLinkInvalid, ""},
+		{"long token", func(h *linksHarness) { h.in.Token = strings.Repeat("a", 5000) }, ErrLinkInvalid, ""},
+		{"ended link", func(h *linksHarness) { h.db.claimable = ErrLinkInvalid }, ErrLinkInvalid, "claimable"},
+		{"clerk down", func(h *linksHarness) { h.dir.lookupErr = ErrAccountsUnavailable }, ErrAccountsUnavailable, "claimable,lookup"},
+		{"admin or banned", func(h *linksHarness) { h.dir.acc.Refuse = true }, ErrEmailNotUsable, "claimable,lookup,claim"},
+		{"revoked or taken", func(h *linksHarness) { h.db.claim = ErrEmailNotUsable }, ErrEmailNotUsable, "claimable,lookup,claim"},
+		{"ended meanwhile", func(h *linksHarness) { h.db.claim = ErrLinkInvalid }, ErrLinkInvalid, "claimable,lookup,claim"},
+		{"database", func(h *linksHarness) { h.db.claim = boom }, boom, "claimable,lookup,claim"},
+		{"turnstile", func(h *linksHarness) { h.l.WithTurnstile(&fakeVerifier{err: ErrTurnstileFailed}) }, ErrTurnstileFailed, ""},
+	} {
+		h := newTestLinks(t)
+		c.mut(h)
+		err := h.l.Claim(context.Background(), h.in)
+		if !errors.Is(err, c.want) || strings.Join(h.db.calls, ",") != c.calls || len(h.db.audits) != 0 {
+			t.Errorf("%s = %v, calls %v, audits %v", c.name, err, h.db.calls, h.db.audits)
+		}
+	}
+}
+
+// An existing account is never created, changed or given anything.
+func TestClaimExistingAccount(t *testing.T) {
+	h := newTestLinks(t)
+	h.dir.acc = LinkAccounts{UserIDs: []string{"user_a"}, Emails: []string{"ann@example.com", "ann2@example.com"}}
+	if err := h.l.Claim(context.Background(), h.in); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(h.db.calls, ","); got != "claimable,lookup,claim" {
+		t.Errorf("calls = %s", got)
+	}
+	if len(h.db.got.UserIDs) != 1 || len(h.db.got.Emails) != 2 {
+		t.Errorf("claim = %+v", h.db.got)
+	}
+}
+
+func TestClaimRateLimit(t *testing.T) {
+	h := newTestLinks(t)
+	for i := range ClaimsPerHour {
+		if err := h.l.Claim(context.Background(), h.in); err != nil {
+			t.Fatalf("claim %d = %v", i, err)
+		}
+	}
+	calls := len(h.db.calls)
+	var limited ErrRateLimited
+	err := h.l.Claim(context.Background(), h.in)
+	if !errors.As(err, &limited) || limited.RetryAfter != 20*time.Minute || len(h.db.calls) != calls {
+		t.Errorf("limit = %v", err)
+	}
+	// Failed Turnstile checks do not use the limit up.
+	h = newTestLinks(t)
+	v := &fakeVerifier{err: ErrTurnstileUnavailable}
+	h.l.WithTurnstile(v)
+	for range ClaimsPerHour {
+		_ = h.l.Claim(context.Background(), h.in)
+	}
+	v.err = nil
+	if err := h.l.Claim(context.Background(), h.in); err != nil {
+		t.Errorf("after an outage = %v", err)
+	}
+}
+
+func TestLinkTokensDiffer(t *testing.T) {
+	a, ha, _ := NewLinkToken()
+	b, hb, _ := NewLinkToken()
+	if a == b || bytes.Equal(ha, hb) || strings.ContainsAny(a+b, "+/=") {
+		t.Error("tokens are not unique base64url")
+	}
+}

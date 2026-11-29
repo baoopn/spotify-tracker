@@ -14,9 +14,11 @@ import (
 // listenerClerk is the part of Clerk's Backend API the listener admin
 // routes use (tests replace it).
 type listenerClerk interface {
-	// Invite sends a Clerk invitation email with the listener role in
-	// public_metadata; the link lands on redirectURL.
-	Invite(ctx context.Context, email, redirectURL string) (invitationID string, err error)
+	// Invite creates a Clerk invitation with the listener role in
+	// public_metadata; its link lands on redirectURL. With notify Clerk emails
+	// it; link is the invitation URL, which signs the holder up with a verified
+	// email: it goes to that email only and is never logged.
+	Invite(ctx context.Context, email, redirectURL string, notify bool) (invitationID, link string, err error)
 	// RevokeInvitation revokes a pending invitation. An invitation that is
 	// already accepted or revoked is not an error.
 	RevokeInvitation(ctx context.Context, id string) error
@@ -33,9 +35,9 @@ type listenerClerk interface {
 // NewAuthenticator).
 type sdkListenerClerk struct{}
 
-func (sdkListenerClerk) Invite(ctx context.Context, email, redirectURL string) (string, error) {
+func (sdkListenerClerk) Invite(ctx context.Context, email, redirectURL string, notify bool) (string, string, error) {
 	meta := json.RawMessage(`{"role":"` + ListenerRole + `"}`)
-	notify, ignore := true, true
+	ignore := true
 	params := &invitation.CreateParams{EmailAddress: email, PublicMetadata: &meta, Notify: &notify,
 		IgnoreExisting: &ignore}
 	if redirectURL != "" {
@@ -43,9 +45,9 @@ func (sdkListenerClerk) Invite(ctx context.Context, email, redirectURL string) (
 	}
 	inv, err := invitation.Create(ctx, params)
 	if err != nil {
-		return "", err
+		return "", "", err
 	}
-	return inv.ID, nil
+	return inv.ID, inv.URL, nil
 }
 
 func (sdkListenerClerk) RevokeInvitation(ctx context.Context, id string) error {

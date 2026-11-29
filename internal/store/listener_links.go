@@ -1,0 +1,346 @@
+package store
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/baoopn/spotify-tracker/internal/domain"
+)
+
+var (
+	// ErrLinkInvalid means a link token is unknown, expired, cancelled, used
+	// or out of claims (callers must not tell these apart).
+	ErrLinkInvalid = errors.New("invite link is not valid")
+	// ErrLinkEmail means the email may not claim a link, for any reason.
+	ErrLinkEmail = errors.New("email cannot claim an invite link")
+	// ErrLinkNotOpen means the link already ended.
+	ErrLinkNotOpen = errors.New("invite link is not open")
+	// ErrTooManyLinks means too many links are open; nothing was stored.
+	ErrTooManyLinks = errors.New("too many open invite links")
+	// ErrListenerNotPending means the listener is not waiting to accept.
+	ErrListenerNotPending = errors.New("listener is not pending")
+)
+
+// listenerLinkLockKey serializes everything that decides who a link lets in
+// ("lstlink" as an int64): creating, claiming and cancelling links, and
+// accepting, revoking and re-granting listeners. These are rare, so one lock
+// keeps the rules simple to reason about.
+const listenerLinkLockKey int64 = 0x6c73746c696e6b
+
+func lockListenerLinks(ctx context.Context, q *Queries) error {
+	if _, err := q.db.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, listenerLinkLockKey); err != nil {
+		return fmt.Errorf("lock listener links: %w", err)
+	}
+	return nil
+}
+
+// ListenerLink is an invite link (its token is never stored).
+type ListenerLink struct {
+	ID         int64   `json:"id"`
+	Label      *string `json:"label"`
+	ListenerID *int64  `json:"listener_id"`
+	// Email is the address the last claim gave (unproven until used).
+	Email *string `json:"email"`
+	// Status is open, claimed, used, cancelled or expired.
+	Status    string     `json:"status"`
+	CreatedBy string     `json:"created_by"`
+	CreatedAt time.Time  `json:"created_at"`
+	ExpiresAt time.Time  `json:"expires_at"`
+	UsedAt    *time.Time `json:"used_at"`
+}
+
+// NewListenerLink is a link to create.
+type NewListenerLink struct {
+	TokenHash []byte
+	Label     string // "" for none
+	// ListenerID ties the link to a pending (invited) listener.
+	ListenerID *int64
+	CreatedBy  string
+	TTL        time.Duration
+}
+
+// linkOpen is the condition of a link that can still be claimed or used.
+const linkOpen = `used_at IS NULL AND cancelled_at IS NULL AND expires_at > now()`
+
+const listenerLinkColumns = `id, label, listener_id, claimed_email,
+	CASE WHEN used_at IS NOT NULL THEN 'used' WHEN cancelled_at IS NOT NULL THEN 'cancelled'
+		WHEN expires_at <= now() THEN 'expired' WHEN claimed_email IS NOT NULL THEN 'claimed' ELSE 'open' END,
+	created_by, created_at, expires_at, used_at`
+
+func scanListenerLink(row pgx.Row) (ListenerLink, error) {
+	var l ListenerLink
+	err := row.Scan(&l.ID, &l.Label, &l.ListenerID, &l.Email, &l.Status, &l.CreatedBy, &l.CreatedAt, &l.ExpiresAt, &l.UsedAt)
+	l.CreatedAt, l.ExpiresAt = l.CreatedAt.UTC(), l.ExpiresAt.UTC()
+	if l.UsedAt != nil {
+		t := l.UsedAt.UTC()
+		l.UsedAt = &t
+	}
+	return l, err
+}
+
+// CreateListenerLink adds a link. With a ListenerID the row must be invited
+// (domain.ErrNotFound, ErrListenerNotPending) and its earlier open links are
+// cancelled. ErrTooManyLinks when maxOpen links are open already.
+func (s *Store) CreateListenerLink(ctx context.Context, n NewListenerLink, maxOpen int) (ListenerLink, error) {
+	var out ListenerLink
+	err := s.InTx(ctx, func(q *Queries) error {
+		if err := lockListenerLinks(ctx, q); err != nil {
+			return err
+		}
+		if n.ListenerID != nil {
+			var status string
+			err := q.db.QueryRow(ctx, `SELECT status FROM listeners WHERE id = $1 FOR UPDATE`, *n.ListenerID).Scan(&status)
+			if err != nil {
+				return listenerErr("link listener", err)
+			}
+			if status != ListenerInvited {
+				return ErrListenerNotPending
+			}
+			if err := cancelLinksOf(ctx, q, *n.ListenerID); err != nil {
+				return err
+			}
+		}
+		var open int
+		if err := q.db.QueryRow(ctx, `SELECT COUNT(*) FROM listener_links WHERE `+linkOpen).Scan(&open); err != nil {
+			return fmt.Errorf("count listener links: %w", err)
+		}
+		if open >= maxOpen {
+			return ErrTooManyLinks
+		}
+		l, err := scanListenerLink(q.db.QueryRow(ctx, `INSERT INTO listener_links (token_hash, label, listener_id, created_by, expires_at)
+			VALUES ($1, $2, $3, $4, now() + $5::interval) RETURNING `+listenerLinkColumns,
+			n.TokenHash, nullIfEmpty(n.Label), n.ListenerID, n.CreatedBy, n.TTL))
+		if err != nil {
+			return fmt.Errorf("insert listener link: %w", err)
+		}
+		out = l
+		return nil
+	})
+	return out, err
+}
+
+// cancelLinksOf cancels the open links of a listener.
+func cancelLinksOf(ctx context.Context, q *Queries, listenerID int64) error {
+	if _, err := q.db.Exec(ctx, `UPDATE listener_links SET cancelled_at = now() WHERE listener_id = $1 AND `+linkOpen, listenerID); err != nil {
+		return fmt.Errorf("cancel listener links: %w", err)
+	}
+	return nil
+}
+
+// ListListenerLinks lists links, newest first (at most 200).
+func (q *Queries) ListListenerLinks(ctx context.Context) ([]ListenerLink, error) {
+	rows, err := q.db.Query(ctx, `SELECT `+listenerLinkColumns+` FROM listener_links ORDER BY created_at DESC, id DESC LIMIT 200`)
+	if err != nil {
+		return nil, fmt.Errorf("list listener links: %w", err)
+	}
+	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (ListenerLink, error) { return scanListenerLink(r) })
+	if err != nil {
+		return nil, fmt.Errorf("list listener links: %w", err)
+	}
+	if out == nil {
+		out = []ListenerLink{}
+	}
+	return out, nil
+}
+
+// CancelListenerLink cancels an open or claimed link: domain.ErrNotFound, or
+// ErrLinkNotOpen when it already ended (so a used link changes nothing).
+func (s *Store) CancelListenerLink(ctx context.Context, id int64) (ListenerLink, error) {
+	var out ListenerLink
+	err := s.InTx(ctx, func(q *Queries) error {
+		if err := lockListenerLinks(ctx, q); err != nil {
+			return err
+		}
+		l, err := scanListenerLink(q.db.QueryRow(ctx, `UPDATE listener_links SET cancelled_at = now()
+			WHERE id = $1 AND `+linkOpen+` RETURNING `+listenerLinkColumns, id))
+		if errors.Is(err, pgx.ErrNoRows) {
+			var found bool
+			if err := q.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM listener_links WHERE id = $1)`, id).Scan(&found); err != nil {
+				return fmt.Errorf("find listener link: %w", err)
+			}
+			if !found {
+				return domain.ErrNotFound
+			}
+			return ErrLinkNotOpen
+		}
+		if err != nil {
+			return fmt.Errorf("cancel listener link: %w", err)
+		}
+		out = l
+		return nil
+	})
+	return out, err
+}
+
+// LinkClaim is an unproven email someone with a link gave, and what Clerk
+// knows about it.
+type LinkClaim struct {
+	TokenHash []byte
+	Email     string
+	// UserIDs and Emails are the Clerk accounts that have the email, and
+	// every address of those accounts.
+	UserIDs, Emails []string
+	// Refuse is set when the email may not be used for another reason (an
+	// admin or a banned account). The attempt still counts.
+	Refuse bool
+}
+
+// ClaimedLink is the result of a claim.
+type ClaimedLink struct {
+	LinkID, ListenerID int64
+	// Again is true for a repeat of the link's current email.
+	Again bool
+	// OldInvitationID is the row's Clerk invitation, now replaced by the
+	// link: the caller revokes it.
+	OldInvitationID *string
+}
+
+// openLink is a link found by its token.
+type openLink struct {
+	id         int64
+	listenerID *int64
+	email      *string
+	claims     int
+	createdBy  string
+}
+
+// claimable reports whether email may claim the link now.
+func (l openLink) claimable(email string, maxClaims int) bool {
+	return l.claims < maxClaims || (l.email != nil && *l.email == email)
+}
+
+// findOpenLink finds an open link whose listener, if any, is still pending.
+func findOpenLink(ctx context.Context, q *Queries, hash []byte, lock string) (openLink, error) {
+	var l openLink
+	err := q.db.QueryRow(ctx, `SELECT id, listener_id, claimed_email, claims, created_by FROM listener_links k
+		WHERE token_hash = $1 AND `+linkOpen+` AND (listener_id IS NULL OR
+			EXISTS (SELECT 1 FROM listeners l WHERE l.id = k.listener_id AND l.status = 'invited'))`+lock, hash).
+		Scan(&l.id, &l.listenerID, &l.email, &l.claims, &l.createdBy)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return l, ErrLinkInvalid
+	}
+	if err != nil {
+		return l, fmt.Errorf("find listener link: %w", err)
+	}
+	return l, nil
+}
+
+// LinkClaimable reports (ErrLinkInvalid or nil) whether email could claim the
+// link with this token, before anything else is asked about the email.
+func (q *Queries) LinkClaimable(ctx context.Context, hash []byte, email string, maxClaims int) error {
+	l, err := findOpenLink(ctx, q, hash, "")
+	if err == nil && !l.claimable(email, maxClaims) {
+		return ErrLinkInvalid
+	}
+	return err
+}
+
+// ClaimListenerLink gives the link's pending listener row the claimed email,
+// creating the row on the first claim. It accepts nothing and marks nothing
+// used: the row becomes a listener only in AcceptListener, after a sign-in
+// with that email. ErrLinkInvalid for a link that cannot be claimed
+// (maxClaims counts every attempt with another email, refused ones too), and
+// ErrLinkEmail when the email or its accounts are revoked or belong to
+// another live listener (or c.Refuse).
+func (s *Store) ClaimListenerLink(ctx context.Context, c LinkClaim, maxClaims int) (ClaimedLink, error) {
+	var out ClaimedLink
+	refused := false
+	err := s.InTx(ctx, func(q *Queries) error {
+		if err := lockListenerLinks(ctx, q); err != nil {
+			return err
+		}
+		l, err := findOpenLink(ctx, q, c.TokenHash, " FOR UPDATE OF k")
+		if err != nil {
+			return err
+		}
+		if !l.claimable(c.Email, maxClaims) {
+			return ErrLinkInvalid
+		}
+		out.LinkID, out.Again = l.id, l.email != nil && *l.email == c.Email
+		if refused, err = claimRefused(ctx, q, c, l.listenerID); err != nil {
+			return err
+		}
+		if refused {
+			// Committed: refused attempts count, so a link cannot be used to
+			// probe many emails.
+			_, err := q.db.Exec(ctx, `UPDATE listener_links SET claims = claims + 1 WHERE id = $1`, l.id)
+			return err
+		}
+		if err := claimRow(ctx, q, c.Email, l, &out); err != nil {
+			return err
+		}
+		_, err = q.db.Exec(ctx, `UPDATE listener_links SET listener_id = $2, claimed_email = $3,
+			claims = claims + CASE WHEN claimed_email = $3 THEN 0 ELSE 1 END WHERE id = $1`, l.id, out.ListenerID, c.Email)
+		if err != nil {
+			return fmt.Errorf("claim listener link: %w", err)
+		}
+		return nil
+	})
+	switch {
+	case errors.Is(err, ErrListenerExists): // an admin invited the email meanwhile
+		return ClaimedLink{}, ErrLinkEmail
+	case err != nil:
+		return ClaimedLink{}, err
+	case refused:
+		return ClaimedLink{}, ErrLinkEmail
+	}
+	return out, nil
+}
+
+// claimRefused reports whether the email (or an account that has it) may not
+// be used: revoked before, or a live listener other than own.
+func claimRefused(ctx context.Context, q *Queries, c LinkClaim, own *int64) (bool, error) {
+	if c.Refuse {
+		return true, nil
+	}
+	emails := append([]string{c.Email}, c.Emails...)
+	var refused bool
+	err := q.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM listeners
+		WHERE (email = ANY($1::text[]) OR clerk_user_id = ANY($2::text[]))
+			AND (status = 'revoked' OR id IS DISTINCT FROM $3::bigint))`, emails, append([]string{}, c.UserIDs...), own).Scan(&refused)
+	if err != nil {
+		return false, fmt.Errorf("check claimed email: %w", err)
+	}
+	return refused, nil
+}
+
+// claimRow creates or updates the link's listener row.
+func claimRow(ctx context.Context, q *Queries, email string, l openLink, out *ClaimedLink) error {
+	if l.listenerID == nil {
+		err := q.db.QueryRow(ctx, `INSERT INTO listeners (email, invited_by, via_link) VALUES ($1, $2, true) RETURNING id`,
+			email, l.createdBy).Scan(&out.ListenerID)
+		if err != nil {
+			return listenerErr("create claimed listener", err)
+		}
+		return nil
+	}
+	// The same email keeps what the row already was (an admin's own invite
+	// stays one); another email makes it link-created, bound to no account.
+	err := q.db.QueryRow(ctx, `UPDATE listeners l SET email = $2, via_link = l.via_link OR l.email <> $2,
+			clerk_user_id = CASE WHEN l.email = $2 THEN l.clerk_user_id END, clerk_invitation_id = NULL
+		FROM (SELECT id, clerk_invitation_id FROM listeners WHERE id = $1 FOR UPDATE) old
+		WHERE l.id = old.id AND l.status = 'invited' RETURNING l.id, old.clerk_invitation_id`, *l.listenerID, email).
+		Scan(&out.ListenerID, &out.OldInvitationID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrLinkInvalid
+	}
+	if err != nil {
+		return listenerErr("update claimed listener", err)
+	}
+	return nil
+}
+
+// PruneListenerLinks deletes links that ended (used, cancelled or expired)
+// more than age ago.
+func (q *Queries) PruneListenerLinks(ctx context.Context, age time.Duration) (int64, error) {
+	tag, err := q.db.Exec(ctx, `DELETE FROM listener_links WHERE COALESCE(used_at, LEAST(cancelled_at, expires_at)) < $1`,
+		time.Now().Add(-age))
+	if err != nil {
+		return 0, fmt.Errorf("prune listener links: %w", err)
+	}
+	return tag.RowsAffected(), nil
+}

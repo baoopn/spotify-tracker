@@ -141,7 +141,7 @@ type components struct {
 	// topPlaylists is nil when the feature is disabled.
 	topPlaylists *topplaylists.Runner
 	listenSync   *listen.Syncer        // nil when listen along or S3 is off
-	prune        func(context.Context) // more daily pruning (listen requests)
+	prune        func(context.Context) // more daily pruning (listen requests, links)
 }
 
 // wire builds every service and server from config and connections.
@@ -225,7 +225,7 @@ func wire(ctx context.Context, cfg config.API, pool *pgxpool.Pool, rdb *redis.Cl
 		translator:   translator,
 		topPlaylists: topRunner,
 		listenSync:   listenSync,
-		prune:        pruneListenRequests(st, log),
+		prune:        pruneListen(st, log),
 		brand:        brandCache,
 	}, nil
 }

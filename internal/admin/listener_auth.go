@@ -42,7 +42,7 @@ func ListenerFrom(ctx context.Context) (Listener, bool) {
 // *store.Store).
 type ListenerStore interface {
 	ListenerForUser(ctx context.Context, clerkUserID, email string) (store.Listener, error)
-	AcceptListener(ctx context.Context, id int64, clerkUserID string) (store.Listener, bool, error)
+	AcceptListener(ctx context.Context, id int64, clerkUserID, email string) (store.Listener, bool, error)
 	TouchListener(ctx context.Context, id int64) error
 	Audit(ctx context.Context, actor, action string, detail any, ip string) error
 }
@@ -103,7 +103,7 @@ func (a *Authenticator) listenerRow(w http.ResponseWriter, r *http.Request, ls L
 	}
 	touched := false
 	if row.Status == store.ListenerInvited {
-		cur, accepted, err := ls.AcceptListener(ctx, row.ID, u.ID)
+		cur, accepted, err := ls.AcceptListener(ctx, row.ID, u.ID, u.Email)
 		if err != nil {
 			a.log.ErrorContext(ctx, "listener accept failed", logging.Err(err))
 			writeError(w, http.StatusInternalServerError, "internal", "internal server error")

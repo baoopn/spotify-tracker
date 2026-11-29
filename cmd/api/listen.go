@@ -72,6 +72,13 @@ func listenOptions(cfg config.API, st *store.Store, rdb *redis.Client, auth *adm
 		o.Requests = reqs
 	}
 	log.Info("invite request check", slog.Bool("turnstile", o.TurnstileSiteKey != ""))
+	if st != nil && rdb != nil && auth != nil {
+		links := listen.NewLinks(st, rdb, admin.NewLinkDirectory(auth), log.With(slog.String("component", "listen_links")))
+		if cfg.Turnstile.Enabled() {
+			links.WithTurnstile(listenTurnstile(cfg))
+		}
+		o.Links = links // left nil (not a typed nil) without Clerk
+	}
 	if recorder != nil {
 		o.ClientHash = func(ip string) string { return recorder.HashIP("listen-request", ip) }
 	}
@@ -174,9 +181,9 @@ func strOr(s *string) string {
 	return *s
 }
 
-// pruneListenRequests deletes invite requests decided more than 90 days ago
-// (run daily with the analytics prune).
-func pruneListenRequests(st *store.Store, log *slog.Logger) func(context.Context) {
+// pruneListen deletes invite requests decided, and invite links ended, more
+// than 90 days ago (run daily with the analytics prune).
+func pruneListen(st *store.Store, log *slog.Logger) func(context.Context) {
 	return func(ctx context.Context) {
 		if st == nil {
 			return
@@ -185,6 +192,11 @@ func pruneListenRequests(st *store.Store, log *slog.Logger) func(context.Context
 			log.Warn("prune listen requests failed", logging.Err(err))
 		} else if n > 0 {
 			log.Info("pruned listen requests", slog.Int64("deleted", n))
+		}
+		if n, err := st.PruneListenerLinks(ctx, 90*24*time.Hour); err != nil {
+			log.Warn("prune invite links failed", logging.Err(err))
+		} else if n > 0 {
+			log.Info("pruned invite links", slog.Int64("deleted", n))
 		}
 	}
 }

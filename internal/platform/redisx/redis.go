@@ -55,6 +55,8 @@ const (
 	// KeyListenCheckRatePrefix counts Turnstile checks of the public /listen
 	// forms the same way.
 	KeyListenCheckRatePrefix = prefix + "listen:checks:rate:"
+	// KeyListenClaimRatePrefix counts invite link claims the same way.
+	KeyListenClaimRatePrefix = prefix + "listen:claims:rate:"
 	// KeyListenPresencePrefix prefixes who is on /listen right now, one key
 	// per listener ID (JSON, 90 s TTL).
 	KeyListenPresencePrefix = prefix + "listen:presence:"

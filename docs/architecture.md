@@ -769,9 +769,9 @@ admin dashboard, and audio files in an S3-compatible bucket (AWS S3,
 Cloudflare R2, MinIO). The page has no link from `/`.
 
 **Access.** The admin invites people by email on the Listeners page
-(`docs/admin-api.md`). A person without a Clerk account gets a Clerk
-invitation email whose link lands on `/listen`; a person who already has an
-account just signs in there. The `listeners` table decides access, not Clerk:
+(`docs/admin-api.md`), or gives them a link (see Invite links). A person
+without a Clerk account gets a Clerk invitation by email whose link lands on
+`/listen`; a person who already has an account just signs in there. The `listeners` table decides access, not Clerk:
 a row is `invited`, then `active` after the first signed-in request, or
 `revoked`. Every request to `/api/v1/listen/me` and `/api/v1/listen/audio`
 reads the row again, so a revoke takes effect on the next request. Admins can
@@ -842,6 +842,7 @@ so the MCP server cannot reach them):
   heard since the last report (1 to 20000 ms), answers 204. See History below.
 - `GET /api/v1/listen/history?limit=&cursor=`: the caller's own counted plays,
   newest first, `{ data, next_cursor }` (`limit` 1 to 100, default 50).
+- `POST /api/v1/listen/links/claim`: public, see Invite links below.
 - `POST /api/v1/listen/presence`: `{ state, track_id }`, answers 204. See
   Listening now below.
 
@@ -943,6 +944,60 @@ characters). An invite is still the admin's choice; there is no sign-up.
   request on the Listeners page. Requests store the Cloudflare country, not
   an IP. Invited and dismissed requests are deleted 90 days after the
   decision, by the daily prune.
+
+#### Invite links
+
+The admin can also create a link (`{PUBLIC_URL}/listen#invite=<token>`) for
+one person, who then signs up with any email. Invite emails stay; links are
+an addition. Links live in `listener_links`.
+
+- The token is 32 random bytes. Only its SHA-256 is stored, and the URL is
+  shown once. It is in the URL fragment, which browsers never send, so it
+  stays out of server and proxy logs, analytics and Referer.
+- `POST /api/v1/listen/links/claim` `{ token, email, turnstile_token? }` is
+  public, with the Turnstile rules of invite requests and 10 claims per hour
+  per client. It answers 200 `{"ok": true}` or an error, nothing else.
+- **A claim proves nothing about the email.** It returns no ticket, sign-in
+  token or session and marks nothing used. It notes the email on the link's
+  pending listener row and, when Clerk has no account with it, creates one
+  with no role and no password. The visitor then signs in with the code Clerk
+  emails, which proves the email, and the first request to `/listen` accepts
+  the row. Clerk marks the address of an account made this way as verified;
+  that lets nobody in, because the emailed code is the only way to sign in.
+  Clerk invitation tickets and sign-in tokens are never used here: they verify
+  the email with no proof, and `ADMIN_ALLOWED_EMAILS` authorizes by email.
+- Unknown, expired, cancelled and used links, and links out of claims, all
+  answer 410 `link_invalid`. An email that is revoked, already a live listener
+  (other than the link's own row), an admin (allow-list or role) or banned,
+  or that Clerk refuses, answers 409 `email_not_usable`, always the same. Every address of the
+  Clerk accounts that have the email is checked, and their user IDs. An
+  existing account is never changed.
+- A claim may be repeated (a typo) until accepted: 5 other emails at most per
+  link, refused ones included; repeating the current email is free.
+- Acceptance checks again. A row whose email came from a link
+  (`listeners.via_link`) is accepted only while its link is open and claimed
+  with that email, or after an admin emailed an invitation to it (Resend). It
+  is never accepted for a Clerk user who has a revoked row, even under another
+  email. So cancelling the link, or letting it expire, ends the pending
+  access. A claim with the email the admin had invited keeps the admin's
+  invite. Acceptance marks the claimed link used and ends the row's others, in
+  one transaction.
+- A claim on an emailed invitation's row revokes that Clerk invitation.
+- Creating, claiming and cancelling links, and accepting, revoking and
+  re-granting listeners take one advisory lock, so a claim and an accept
+  cannot make two people.
+- A revoked person returns only through Re-grant, which keeps the row and its
+  history.
+- Links are deleted 90 days after they end, by the daily prune. A pending row
+  without its link is not accepted.
+
+**Invite email.** The admin edits the invite email (subject, heading, message
+and button; plain text with `{email}` and `{site}`), stored in `settings`. An
+invitation is created in Clerk without Clerk's email, and sent over the app's
+own SMTP in the alert layout (escaped, one header line, at most 8 s). If that
+is not possible, that invitation is revoked and a new one is sent by Clerk.
+The invitation URL signs its holder up, so it is never logged or returned.
+Only the SMTP host and sender are needed, not alert recipients.
 
 **Listening now.** The admin Listeners page shows who is on `/listen` right
 now. The page sends its state on load, on every change and every 30 s while
@@ -1179,6 +1234,12 @@ against the API origin) and its content type fits the slot (svg, png or ico).
   email never replaces the first name and message. The `listener.requested`
   audit row keeps the requester's email after the request itself is deleted
   (90 days after the decision), like the rest of the audit log.
+- Invite links: a claim proves nothing about the email, so it yields no
+  ticket, token or session and changes no existing account; only Clerk's
+  emailed code signs anyone in. Admin, revoked and banned people are refused
+  with one generic answer. Anyone with a link can learn whether an email is
+  usable with it, for at most 5 emails. Only the token's hash is stored; the
+  token is never logged or audited.
 - Listening now stores no IP address: only the country from Cloudflare, the
   device and browser family from the User-Agent, and the listener's email and
   state, in Redis for 90 s.

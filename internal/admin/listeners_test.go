@@ -192,9 +192,9 @@ type racingClerk struct {
 	db *fakeListeners
 }
 
-func (c *racingClerk) Invite(ctx context.Context, email, redirect string) (string, error) {
+func (c *racingClerk) Invite(ctx context.Context, email, redirect string, notify bool) (string, string, error) {
 	_, _ = c.db.CreateListener(ctx, store.NewListener{Email: email, InvitedBy: "other"})
-	return c.fakeClerk.Invite(ctx, email, redirect)
+	return c.fakeClerk.Invite(ctx, email, redirect, notify)
 }
 
 func TestResendListener(t *testing.T) {

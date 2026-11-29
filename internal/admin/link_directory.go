@@ -1,0 +1,102 @@
+package admin
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"strings"
+
+	"github.com/clerk/clerk-sdk-go/v2"
+	"github.com/clerk/clerk-sdk-go/v2/user"
+
+	"github.com/baoopn/spotify-tracker/internal/listen"
+	"github.com/baoopn/spotify-tracker/internal/logging"
+)
+
+// LinkDirectory is what an invite link claim may do in Clerk: find the
+// accounts with an email, create one (no role, no password), and revoke an
+// invitation. It cannot sign anyone in and never changes an account.
+//
+// Clerk marks the email of an account made through its Backend API as
+// verified. That lets nobody in: the account has no password and no session
+// is made, so the only way in is the code Clerk emails to that address. It is
+// why admin emails are refused before anything is created.
+type LinkDirectory struct {
+	auth *Authenticator
+	// Test seams; nil calls Clerk.
+	list   func(ctx context.Context, p *user.ListParams) (*clerk.UserList, error)
+	create func(ctx context.Context, p *user.CreateParams) (*clerk.User, error)
+	revoke func(ctx context.Context, id string) error
+}
+
+// NewLinkDirectory builds a LinkDirectory; auth knows the admins.
+func NewLinkDirectory(auth *Authenticator) *LinkDirectory {
+	return &LinkDirectory{auth: auth, list: user.List, create: user.Create, revoke: sdkListenerClerk{}.RevokeInvitation}
+}
+
+// Lookup finds the Clerk accounts with email (reading only). Refuse is set
+// for an admin (by email, user ID or role) or a banned account.
+func (d *LinkDirectory) Lookup(ctx context.Context, email string) (listen.LinkAccounts, error) {
+	out := listen.LinkAccounts{Refuse: d.auth.isAdmin(User{Email: email})}
+	if out.Refuse {
+		return out, nil // no need to ask
+	}
+	res, err := d.list(ctx, &user.ListParams{EmailAddresses: []string{email}})
+	if err != nil {
+		return out, fmt.Errorf("%w: %w", listen.ErrAccountsUnavailable, err)
+	}
+	for _, u := range res.Users {
+		if u == nil {
+			continue
+		}
+		out.UserIDs = append(out.UserIDs, u.ID)
+		role := metadataRole(u.PublicMetadata)
+		out.Refuse = out.Refuse || u.Banned || d.auth.isAdmin(User{ID: u.ID, Role: role})
+		for _, e := range u.EmailAddresses {
+			if e == nil {
+				continue
+			}
+			addr := strings.ToLower(e.EmailAddress)
+			out.Emails = append(out.Emails, addr)
+			out.Refuse = out.Refuse || d.auth.isAdmin(User{Email: addr})
+		}
+	}
+	return out, nil
+}
+
+// Create adds an account with email: no role, no password, no session. An
+// account that appeared meanwhile is left as it is.
+func (d *LinkDirectory) Create(ctx context.Context, email string) error {
+	skip := true
+	_, err := d.create(ctx, &user.CreateParams{EmailAddresses: &[]string{email}, SkipPasswordRequirement: &skip})
+	var apiErr *clerk.APIErrorResponse
+	switch {
+	case err == nil:
+		return nil
+	case !errors.As(err, &apiErr):
+		return fmt.Errorf("%w: %w", listen.ErrAccountsUnavailable, err)
+	}
+	for _, e := range apiErr.Errors {
+		if e.Code == "form_identifier_exists" {
+			return nil
+		}
+	}
+	if st := apiErr.HTTPStatusCode; st == http.StatusBadRequest || st == http.StatusUnprocessableEntity {
+		// Clerk refuses the address (blocked, disposable, not valid).
+		d.auth.log.WarnContext(ctx, "clerk refused an invite link account", logging.Err(err))
+		return listen.ErrEmailNotUsable
+	}
+	return fmt.Errorf("%w: %w", listen.ErrAccountsUnavailable, err)
+}
+
+// RevokeInvitation revokes a pending invitation.
+func (d *LinkDirectory) RevokeInvitation(ctx context.Context, id string) error {
+	return d.revoke(ctx, id)
+}
+
+// isAdmin reports whether u is an admin, also by a role named "admin" that
+// this app's settings do not use (the Clerk instance may serve other apps).
+func (a *Authenticator) isAdmin(u User) bool {
+	return a.allowed(u) || strings.EqualFold(u.Role, "admin")
+}

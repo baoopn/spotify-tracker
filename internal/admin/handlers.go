@@ -105,6 +105,9 @@ type API struct {
 	invalidate       func(context.Context)
 	listeners        listenerAdminStore
 	clerkInv         listenerClerk
+	links            linkAdminStore
+	mailer           inviteMailer
+	inviteEmails     inviteEmailStore
 	liveLookup       liveStore
 	audioStore       audioAdminStore
 	audioStatusStore audioStatusStore

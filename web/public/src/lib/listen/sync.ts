@@ -2,7 +2,7 @@
 // The owner's Spotify position is the truth; the local <audio> follows it.
 
 import { estimatePositionMs } from '../playback.ts';
-import type { ListenAudioReason } from './types';
+import type { ListenAudio, ListenAudioReason } from './types';
 
 /** Re-seek when the audio is this far off the owner's position. */
 export const DRIFT_MS = 2000;
@@ -214,6 +214,67 @@ export type ListenStatus =
 /** No audio for this song: stays until a retry or the next song loads some. */
 export function hasNoAudio(status: ListenStatus): boolean {
 	return status === 'no-audio' || status === 'cant-play';
+}
+
+export type AudioAnswerContext = {
+	trackId: string | null | undefined;
+	/** Quick repeats made so far after a track mismatch. */
+	attempt: number;
+	status: ListenStatus;
+	note: string | null;
+	canPlay: (contentType: string) => boolean;
+};
+
+/** What to show and do after an audio answer; `url` is set when it should load. */
+export type AudioAnswer = {
+	status: ListenStatus;
+	note: string | null;
+	ask: Ask | null;
+	url: string | null;
+	expiresAt: number | null;
+};
+
+export function audioAnswer(
+	res: ListenAudio,
+	c: AudioAnswerContext,
+	nowMs = Date.now()
+): AudioAnswer {
+	const none = { ask: null, url: null, expiresAt: null };
+	if (res.track_id !== c.trackId) {
+		const { status, note } = c;
+		const silent = hasNoAudio(status);
+		// The server still answers for the previous song: ask again shortly.
+		if (c.attempt < TRACK_MISMATCH_RETRIES && !silent) {
+			const ask = askIn(TRACK_MISMATCH_RETRY_MS, c.attempt + 1, nowMs);
+			return { ...none, status, note, ask };
+		}
+		return {
+			...none,
+			status: 'no-audio',
+			note: silent ? note : audioNote(res.reason ?? 'unavailable'),
+			ask: askIn(UNAVAILABLE_RETRY_MS, 0, nowMs)
+		};
+	}
+	if (!res.url) {
+		const ask = askAfter(res.reason, nowMs);
+		return { ...none, status: 'no-audio', note: audioNote(res.reason), ask };
+	}
+	if (res.content_type && !c.canPlay(res.content_type)) {
+		return { ...none, status: 'cant-play', note: "This browser can't play this audio" };
+	}
+	return {
+		...none,
+		status: 'loading',
+		note: null,
+		url: res.url,
+		expiresAt: expiryMs(res.expires_at)
+	};
+}
+
+/** `expires_at` in ms, null when unknown. */
+export function expiryMs(expiresAt: string | null): number | null {
+	const exp = expiresAt ? Date.parse(expiresAt) : NaN;
+	return Number.isFinite(exp) ? exp : null;
 }
 
 /** HTMLMediaElement.readyState values. */

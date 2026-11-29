@@ -45,7 +45,7 @@
 	const showJoin = $derived(
 		!p.joined && !['access-ended', 'off', 'no-audio', 'cant-play'].includes(p.status)
 	);
-	const percent = $derived(Math.round(p.volume * 100));
+	const percent = $derived(Math.round(p.sound.volume * 100));
 	const hint = $derived(
 		p.note ??
 			(p.joined
@@ -110,10 +110,10 @@
 			<button
 				type="button"
 				class="btn btn-secondary btn-icon shrink-0"
-				aria-pressed={p.muted}
-				aria-label={p.muted ? 'Unmute' : 'Mute'}
-				title={p.muted ? 'Unmute' : 'Mute'}
-				onclick={() => p.toggleMute()}
+				aria-pressed={p.sound.muted}
+				aria-label={p.sound.muted ? 'Unmute' : 'Mute'}
+				title={p.sound.muted ? 'Unmute' : 'Mute'}
+				onclick={() => p.sound.toggleMute()}
 			>
 				<svg
 					viewBox="0 0 24 24"
@@ -126,21 +126,21 @@
 					aria-hidden="true"
 				>
 					<path d="M11 5 6 9H3v6h3l5 4V5Z" />
-					{#if p.muted}
+					{#if p.sound.muted}
 						<path d="m22 9-6 6M16 9l6 6" />
 					{:else}
 						<path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13" />
 					{/if}
 				</svg>
 			</button>
-			{#if p.volumeSupported}
+			{#if p.sound.supported}
 				<input
 					type="range"
 					min="0"
 					max="1"
 					step="0.05"
-					value={p.volume}
-					oninput={(e) => p.setVolume(e.currentTarget.valueAsNumber)}
+					value={p.sound.volume}
+					oninput={(e) => p.sound.setVolume(e.currentTarget.valueAsNumber)}
 					aria-label="Volume"
 					aria-valuetext="{percent}%"
 					class="volume min-w-0 flex-1 sm:max-w-56"

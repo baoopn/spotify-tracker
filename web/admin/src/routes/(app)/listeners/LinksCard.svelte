@@ -147,8 +147,8 @@
 	bind:open={confirmOpen}
 	title="Cancel this link?"
 	message={target?.status === 'claimed'
-		? `The link stops working, and ${target.email ?? 'the person who claimed it'} can't get in with it. An invite you emailed to them still works: revoke them to end that too.`
-		: 'The link stops working at once. An invite you sent by email still works.'}
+		? `The link stops working. If you had invited ${target.email ?? 'the claimed address'} by email yourself, that invite still holds. Otherwise their pending access ends.`
+		: 'The link stops working at once.'}
 	confirmLabel="Cancel link"
 	danger
 	onconfirm={onCancel}

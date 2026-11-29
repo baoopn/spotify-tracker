@@ -946,19 +946,28 @@ next song on its own at the predicted end of the current one.
 - **Load ahead.** In the last 40 s of a song, a listener who has joined, while
   Bao plays and the audio is healthy, asks `/listen/audio/next` and loads the
   file into the second player. It asks again in the last 12 s, in case the
-  queue changed: another song replaces the file, "no next song" drops it. At
-  most five requests per song, at least 10 s apart. None with the browser's
-  data saver on, and nothing is loaded for a person who has not joined.
+  queue changed: another song replaces the file. `idle`, `none`, `not_yet`,
+  `not_found` and `storage_unconfigured` drop the loaded song; `unavailable` and
+  failed requests keep it. At most five requests per song, at least 10 s apart;
+  a song that comes back within a minute keeps its count, and the count starts
+  again after a minute without a request. None with the browser's data saver on,
+  and nothing is loaded for a person who has not joined.
 - **Predicted start.** When the current song reaches its end (or its file ends
   at most 0.4 s early), the second player starts. This needs a live stream, a
-  snapshot at most 8 s old that says playing, an answer about the next song at
+  snapshot at most 8 s old that says playing (its age by the server's clock and
+  since it arrived must agree within 2 s), an answer about the next song at
   most 15 s old, a file ready to play, and a current song that was in sync or
   had ended. While the stream is down the page never predicts.
 - **Confirmed or wrong.** The first snapshot that names the new song confirms
-  it, and the old file is dropped. The first newer snapshot that contradicts it
-  stops it: back to the old song when Bao paused, seeked back or looped, or on to
-  the song he really plays. With no news either way it stops after 8 s at most,
-  and a later snapshot still settles it. So a listener can hear a wrong song for
+  it, and the old file is dropped. It stops at the first snapshot newer than the
+  one it was based on (by the server's `fetched_at`) that says paused, another
+  song, or an end more than 1.5 s later: back to the old song when Bao paused,
+  seeked back or looped, or on to the song he really plays. With no news either
+  way it stops after 8 s at most, measured on a clock that system time changes
+  do not affect, and a later snapshot still settles it. If the system clock jumps
+  by more than a second, or the device sleeps, an unconfirmed song stops at once
+  (after a sleep, when the page runs again) and nothing is predicted for 70 s
+  after a clock jump. So a listener can hear a wrong song for
   up to 8 s, usually 1 to 4 s, when Bao pauses, seeks or edits the queue in the
   last seconds, or a podcast, local file or repeated song comes next.
 - After a wrong start the page stops predicting until a loaded song is

@@ -8,6 +8,7 @@
 	import { listenersQuery } from '#lib/listeners.js';
 	import { ManualRefetch } from '#lib/manual-refetch.svelte.js';
 	import InviteCard from './InviteCard.svelte';
+	import LinksCard from './LinksCard.svelte';
 	import ListenersTable from './ListenersTable.svelte';
 	import ListeningNow from './ListeningNow.svelte';
 	import RequestsCard from './RequestsCard.svelte';
@@ -72,6 +73,9 @@
 
 	<div class="grid items-start gap-4 2xl:grid-cols-[minmax(0,22rem)_minmax(0,1fr)]">
 		<InviteCard listenUrl={s.listen_url} />
-		<ListenersTable listeners={s.data} />
+		<div class="flex min-w-0 flex-col gap-4">
+			<ListenersTable listeners={s.data} />
+			<LinksCard listeners={s.data} />
+		</div>
 	</div>
 {/if}

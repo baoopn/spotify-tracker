@@ -3,8 +3,8 @@
 // Boot: GET /listen/config -> disabled, or load Clerk with the publishable key
 // -> with a Clerk session, GET /listen/me asks the API whether this person is
 // invited. Clerk (`@clerk/clerk-js` + `@clerk/ui`) is imported lazily, so the
-// `/` bundle never includes it. /listen boots in full (init); other pages only
-// peek(): Clerk loads there when a session cookie exists, or on Sign in.
+// `/` bundle never includes it. /listen and /sign-in boot in full (init); other
+// pages only peek(): Clerk loads there when a session cookie exists.
 // Redirect rules: see ../account/redirect.ts.
 
 import type { Clerk } from '@clerk/clerk-js';
@@ -12,15 +12,16 @@ import { goto } from '$app/navigation';
 import { ApiError, errorMessage } from '../api';
 import { fetchListenConfig, fetchListenMe } from './api';
 import type { ListenMe } from './types';
-import { LISTEN_PATH, hasClerkSession, safeRedirect, signInTarget } from '../account/redirect';
-
-export { LISTEN_PATH };
+import {
+	LISTEN_PATH,
+	SIGN_IN_PATH,
+	hasClerkSession,
+	safeRedirect,
+	sitePath
+} from '../account/redirect';
 
 /** The signed-in person, for the account menu (Clerk's user is not reactive). */
 export type AccountProfile = { name: string; email: string; imageUrl: string | null };
-
-/** A sign-in started from the menu moves on to /listen only within this time. */
-const SIGN_IN_WINDOW_MS = 10 * 60_000;
 
 /** Hide account deletion in Clerk's profile: listeners keep their account. */
 const PROFILE_APPEARANCE = { elements: { profileSection__danger: { display: 'none' } } };
@@ -79,7 +80,7 @@ export function clerkAppearance() {
 }
 
 /** Navigate within the site when same-origin, otherwise do a full page load. */
-async function navigateTo(to: string, replaceState = false): Promise<void> {
+async function navigateTo(to: string, replace = false): Promise<void> {
 	let url: URL;
 	try {
 		url = new URL(to, window.location.href);
@@ -88,15 +89,19 @@ async function navigateTo(to: string, replaceState = false): Promise<void> {
 	}
 	// Only single-slash same-origin paths (never another site or /admin).
 	const path =
-		url.origin === window.location.origin
-			? safeRedirect(url.pathname + url.search + url.hash, null)
-			: null;
+		url.origin === window.location.origin ? sitePath(url.pathname + url.search + url.hash) : null;
 	if (path === null) {
 		console.warn('listen: refused a sign-in redirect off this site');
 		return;
 	}
+	// The sign-in page decides itself where to go next (and adds no history).
+	const { pathname, search } = window.location;
+	if (pathname === SIGN_IN_PATH && url.pathname === SIGN_IN_PATH) {
+		if (url.search === search && !url.hash) return;
+		replace = true;
+	}
 	// eslint-disable-next-line svelte/no-navigation-without-resolve -- `path` is a checked site path
-	await goto(path, { replaceState });
+	await goto(path, { replace });
 }
 
 class ListenAuth {
@@ -125,8 +130,6 @@ class ListenAuth {
 	signOutError = $state<string | null>(null);
 
 	#configPromise: Promise<string | null> | null = null;
-	/** Sign in was started from the account menu: move on to /listen once allowed. */
-	#afterSignInUntil = 0;
 	#initPromise: Promise<void> | null = null;
 	/** The last token Clerk gave us, for sends that cannot wait (page hide). */
 	#lastToken: string | null = null;
@@ -159,24 +162,6 @@ class ListenAuth {
 		if (this.#initPromise) return this.#initPromise;
 		if (hasClerkSession(document.cookie)) return this.init();
 		if (this.status === 'idle') this.status = 'signed-out';
-	}
-
-	/** Sign in in a Clerk modal; invited listeners then move on to /listen. */
-	async openSignIn(): Promise<void> {
-		// Clerk has no close callback: the flag expires if the modal is dismissed.
-		this.#afterSignInUntil = Date.now() + SIGN_IN_WINDOW_MS;
-		if (this.status === 'error' && !this.clerk) await this.retry();
-		else await this.init();
-		const clerk = this.clerk;
-		if (!clerk) return;
-		if (clerk.user) return this.refresh();
-		const to = signInTarget(window.location.pathname, window.location.search);
-		clerk.openSignIn({
-			forceRedirectUrl: to,
-			fallbackRedirectUrl: to,
-			signUpForceRedirectUrl: to,
-			signUpFallbackRedirectUrl: to
-		});
 	}
 
 	/** Clerk's profile (name, photo, emails, devices), without account deletion. */
@@ -250,9 +235,9 @@ class ListenAuth {
 			await clerk.load({
 				ui,
 				appearance: clerkAppearance(),
-				signInUrl: LISTEN_PATH,
+				signInUrl: SIGN_IN_PATH,
 				signUpUrl: LISTEN_PATH,
-				// Per-call redirects (openSignIn, ClerkMount, signOut) are set where
+				// Per-call redirects (ClerkMount, signOut) are set where
 				// they are used, so they never go stale after an in-app navigation.
 				afterSignOutUrl: '/',
 				routerPush: (to: string) => navigateTo(to),
@@ -291,13 +276,10 @@ class ListenAuth {
 		const epoch = this.#epoch;
 		const res = await this.#me();
 		if (epoch !== this.#epoch) return; // someone else now, or signed out
-		const moveOn = Date.now() < this.#afterSignInUntil;
-		this.#afterSignInUntil = 0;
 		if (res.ok) {
 			this.me = res.me;
 			this.status = 'allowed';
 			this.error = null;
-			if (moveOn && window.location.pathname !== LISTEN_PATH) void navigateTo(LISTEN_PATH);
 			return;
 		}
 		this.me = null;

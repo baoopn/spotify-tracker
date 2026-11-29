@@ -9,6 +9,13 @@ import {
 	stripClerkParams,
 	ticketStep
 } from '../src/lib/account/invite.ts';
+import {
+	afterSignIn,
+	safeRedirect,
+	signInHref,
+	signInTarget,
+	sitePath
+} from '../src/lib/account/redirect.ts';
 
 // Invitation links: which Clerk screen, and stripping the params afterwards.
 assert.equal(inviteMode('?__clerk_status=sign_up&__clerk_ticket=t'), 'sign_up');
@@ -33,6 +40,41 @@ assert.equal(
 	'no empty ?'
 );
 assert.equal(stripClerkParams('/listen', '', '#x'), '/listen#x');
+
+// The sign-in page: where it leads, and never back to itself.
+assert.equal(safeRedirect('/sign-in', '/'), '/');
+assert.equal(safeRedirect('/sign-in?redirect_url=%2F', '/'), '/');
+assert.equal(safeRedirect('/sign-in/x', '/'), '/');
+assert.equal(safeRedirect('/Sign-In', '/'), '/');
+assert.equal(safeRedirect('/sign%2Din', '/'), '/', 'encoded');
+assert.equal(safeRedirect('/sign-inn', '/'), '/sign-inn');
+assert.equal(safeRedirect('/%61dmin/x', '/'), '/', 'encoded /admin');
+assert.equal(safeRedirect('/%E0%A4%A', '/'), '/%E0%A4%A', 'broken encoding is only a 404');
+assert.equal(sitePath('/sign-in#/factor-one'), '/sign-in#/factor-one', "Clerk's own steps");
+assert.equal(sitePath('/admin'), null);
+assert.equal(sitePath('//evil.example'), null);
+assert.equal(afterSignIn(true, '?redirect_url=%2F'), '/listen', 'a listener');
+assert.equal(afterSignIn(false, '?redirect_url=%2Flisten'), '/listen');
+assert.equal(afterSignIn(false, '?redirect_url=%2F%3Fa%3D1'), '/?a=1');
+for (const bad of [
+	'https://evil.example',
+	'//evil.example',
+	'/\\evil.example',
+	'/admin',
+	'/sign-in'
+]) {
+	assert.equal(afterSignIn(false, `?redirect_url=${encodeURIComponent(bad)}`), '/', bad);
+}
+assert.equal(afterSignIn(false, ''), '/');
+assert.equal(signInHref('/'), '/sign-in?redirect_url=%2F');
+assert.equal(signInHref('/?a=1&b=2'), '/sign-in?redirect_url=%2F%3Fa%3D1%26b%3D2');
+assert.equal(signInHref('//evil.example'), '/sign-in?redirect_url=%2F');
+assert.equal(
+	signInHref('/listen?__clerk_status=sign_up&__clerk_ticket=secret'),
+	'/sign-in?redirect_url=%2Flisten',
+	'never a ticket'
+);
+assert.equal(signInTarget('/sign-in', '?redirect_url=%2F'), '/sign-in?redirect_url=%2F', 'stays');
 
 // Signed in with invite parameters: only a fresh sign-up invite asks.
 {

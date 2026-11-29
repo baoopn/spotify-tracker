@@ -1,18 +1,18 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { resolve } from '$app/paths';
-	import { initials } from '#lib/account/redirect.js';
+	import { page } from '$app/state';
+	import { SIGN_IN_PATH, initials, signInHref } from '#lib/account/redirect.js';
 	import { listenAuth } from '#lib/listen/auth.svelte.js';
 
 	// Header account control. Renders nothing while listen along is off, and
-	// loads Clerk on / only for a likely session or a Sign in click.
+	// loads Clerk on / only for a likely session. Sign in is a plain link.
 	onMount(() => {
 		void listenAuth.peek();
 	});
 
 	const menuId = $props.id();
 	let open = $state(false);
-	let signingIn = $state(false);
 	let button = $state<HTMLButtonElement | null>(null);
 	let menu = $state<HTMLDivElement | null>(null);
 
@@ -28,15 +28,6 @@
 	}
 
 	const label = $derived(profile?.name || profile?.email || 'Account');
-
-	async function signIn() {
-		signingIn = true;
-		try {
-			await listenAuth.openSignIn();
-		} finally {
-			signingIn = false;
-		}
-	}
 
 	function items(): HTMLElement[] {
 		return menu ? [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')] : [];
@@ -162,10 +153,9 @@
 		</div>
 	{:else if pending}
 		<span class="skeleton block size-11 rounded-full!" aria-hidden="true"></span>
-	{:else}
-		<button type="button" class="btn btn-secondary" onclick={signIn} disabled={signingIn}>
-			{signingIn ? 'Loading…' : 'Sign in'}
-		</button>
+	{:else if page.url.pathname !== SIGN_IN_PATH}
+		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- a site path (no base) -->
+		<a class="btn btn-secondary" href={signInHref(page.url.pathname + page.url.search)}>Sign in</a>
 	{/if}
 {/if}
 

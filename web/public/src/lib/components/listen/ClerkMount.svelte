@@ -1,6 +1,6 @@
 <script lang="ts">
 	import type { Clerk } from '@clerk/clerk-js';
-	import { signInTarget } from '#lib/account/redirect.js';
+	import { LISTEN_PATH, signInTarget } from '#lib/account/redirect.js';
 
 	let { clerk }: { clerk: Clerk } = $props();
 
@@ -25,7 +25,12 @@
 				c.mountSignUp(node, opts);
 				return () => c.unmountSignUp(node);
 			}
-			c.mountSignIn(node, opts);
+			c.mountSignIn(node, {
+				...opts,
+				// Sign-up is by invite only: no Sign up link (its target asks for one).
+				signUpUrl: LISTEN_PATH,
+				appearance: { elements: { footerAction__signIn: { display: 'none' } } }
+			});
 			return () => c.unmountSignIn(node);
 		};
 	}

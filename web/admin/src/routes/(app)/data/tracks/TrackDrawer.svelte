@@ -55,10 +55,12 @@
 	// A file with no size was just found in the bucket (and is now recorded):
 	// refresh the lists, once per track.
 	const foundId = $derived(file?.available && file.size_bytes == null ? trackId : null);
-	let refreshedFor: string | null = null;
+	// A plain set: nothing renders from it.
+	// eslint-disable-next-line svelte/prefer-svelte-reactivity
+	const refreshed = new Set<string>();
 	$effect(() => {
-		if (!foundId || foundId === refreshedFor) return;
-		refreshedFor = foundId;
+		if (!foundId || refreshed.has(foundId)) return;
+		refreshed.add(foundId);
 		void queryClient.invalidateQueries({ queryKey: qk.tracks.lists });
 	});
 

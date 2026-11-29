@@ -114,6 +114,20 @@
 		}
 	});
 
+	// An empty page that is not the answer yet: the previous filter's rows
+	// (placeholder), or a page past the end after the list got shorter.
+	const pastEnd = $derived(
+		!!list.data && !list.isPlaceholderData && list.data.data.length === 0 && list.data.total > 0
+	);
+	const pending = $derived(
+		!list.data || (list.data.data.length === 0 && (list.isPlaceholderData || pastEnd))
+	);
+	$effect(() => {
+		if (!pastEnd || !list.data) return;
+		const last = Math.floor((list.data.total - 1) / LIMIT) * LIMIT;
+		if (last < offset) offset = last;
+	});
+
 	const emptyMessage = $derived.by(() => {
 		if (audio) {
 			const file = audioState === 'not_synced' ? 'a recorded audio file' : 'an audio file';
@@ -281,7 +295,7 @@
 	<div class="overflow-hidden">
 		{#if list.isError && !list.data}
 			<ErrorState message={errorMessage(list.error)} onretry={() => manual.run()} />
-		{:else if !list.data}
+		{:else if !list.data || pending}
 			<div class="flex flex-col gap-3 p-4" aria-busy="true">
 				{#each { length: 8 }, i (i)}
 					<div class="flex items-center gap-3">

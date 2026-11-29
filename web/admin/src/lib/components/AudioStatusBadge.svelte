@@ -3,7 +3,8 @@
 	import { resolve } from '$app/paths';
 	import type { AudioStatusEntry } from '#lib/listenAudio.js';
 
-	// Whether listeners can hear this song. Nothing when listen along is off.
+	// Whether listeners can hear this song. Nothing when listen along is
+	// off or has no audio storage (see audioShown).
 	// `compact` (queue rows): a small "Audio" pill when there is a file, and
 	// only screen-reader text when there is none.
 	let {
@@ -13,7 +14,7 @@
 	}: {
 		/** undefined while loading or unknown. */
 		status: AudioStatusEntry | undefined;
-		/** listen_enabled from the status call. */
+		/** audioShown of the status call. */
 		enabled: boolean;
 		compact?: boolean;
 	} = $props();

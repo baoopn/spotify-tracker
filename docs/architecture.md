@@ -769,9 +769,9 @@ admin dashboard, and audio files in an S3-compatible bucket (AWS S3,
 Cloudflare R2, MinIO). The page has no link from `/`.
 
 **Access.** The admin invites people by email on the Listeners page
-(`docs/admin-api.md`). A person without a Clerk account gets a Clerk
-invitation email whose link lands on `/listen`; a person who already has an
-account just signs in there. The `listeners` table decides access, not Clerk:
+(`docs/admin-api.md`), or gives them a link (see Invite links). A person
+without a Clerk account gets a Clerk invitation by email whose link lands on
+`/listen`; a person who already has an account just signs in there. The `listeners` table decides access, not Clerk:
 a row is `invited`, then `active` after the first signed-in request, or
 `revoked`. Every request to `/api/v1/listen/me` and `/api/v1/listen/audio`
 reads the row again, so a revoke takes effect on the next request. Admins can
@@ -820,11 +820,12 @@ as before, and records a file it finds, so the next lookup is instant. The
 read key needs list access for the sync.
 
 The admin shows whether a song can be listened along (the Overview and
-Player pages, the queue, and the track drawer): `GET /admin/api/listen/audio/status` reads
-`track_audio`, and for the first song asked about (the one playing now, or
-the one in the drawer) with no row it uses the same cached HEAD lookup, so a
-file uploaded since the last sync shows at once. It never signs a URL. If the
-bucket cannot be asked, the song shows as having no file.
+Player pages, the queue, and the track drawer): `GET /admin/api/listen/audio/status`
+reads `track_audio`, and for the first song asked about (the one playing now,
+or the one in the drawer) with no row it uses the same cached HEAD lookup, so
+a file uploaded since the last sync shows at once. It never signs a URL. If
+the bucket cannot be asked, the song shows as having no file, and the bucket
+is left alone for 30 s. The overview asks no storage: MCP serves it too.
 
 The Tracks page shows for every track whether a file is recorded in
 `track_audio`, and can filter by it. It never asks the bucket. `audio_state`
@@ -855,6 +856,7 @@ so the MCP server cannot reach them):
   heard since the last report (1 to 20000 ms), answers 204. See History below.
 - `GET /api/v1/listen/history?limit=&cursor=`: the caller's own counted plays,
   newest first, `{ data, next_cursor }` (`limit` 1 to 100, default 50).
+- `POST /api/v1/listen/links/claim`: public, see Invite links below.
 - `POST /api/v1/listen/presence`: `{ state, track_id }`, answers 204. See
   Listening now below.
 
@@ -927,18 +929,26 @@ characters). An invite is still the admin's choice; there is no sign-up.
   202 and stores nothing.
 - Text is trimmed and control characters are dropped. Errors are 422
   `validation_failed`.
-- At most 3 requests per client per hour (a Redis fixed window keyed by a
-  salted hash of the client IP, never the IP), then 429 with `Retry-After`.
+- At most 3 verified requests per client per hour (a Redis fixed window keyed
+  by a salted hash of the client IP, never the IP), then 429 with
+  `Retry-After`. Failed checks and Cloudflare outages do not use this up.
 - Cloudflare Turnstile, when `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`
-  are both set: the page shows the widget and sends `turnstile_token`. A
-  missing token is 422 with `fields.turnstile` "Complete the check". After the
-  honeypot and the rate limit, and before anything is stored, the API checks
-  the token with Cloudflare's siteverify (5 s timeout, with the client IP from
-  the trusted-proxy rules). A rejected token, or one made for a host other
-  than the `PUBLIC_URL` host (not checked in development), is 422 "The check
-  failed. Try again."; siteverify not answering (network error, timeout,
-  non-200) is 503 `turnstile_unavailable`, and nothing is stored. The token
-  and the secret are never logged or stored.
+  are both set (one alone is a startup error): the page shows the widget and
+  sends `turnstile_token`. A missing token is 422 with `fields.turnstile`
+  "Complete the check". After the honeypot, and before anything is counted or
+  stored, the API checks the token (at most 2048 characters) with
+  Cloudflare's siteverify: 5 s timeout, with the client IP from the
+  trusted-proxy rules, or none when those rules give none (the peer may be a
+  proxy). At most 20 checks per client per hour reach Cloudflare, all public
+  forms together. A rejected token, or one made for a host other than the
+  `PUBLIC_URL` host or for another widget action (`listen-request` here,
+  `listen-claim` for invite links; neither check runs in development, and a
+  reply without an action is fine), is 422 "The check failed.
+  Try again."; siteverify not answering (network error, timeout, non-200,
+  `internal-error`) or refusing our secret is 503 `turnstile_unavailable`.
+  Nothing is stored then. The log names Cloudflare's documented error codes or
+  the mismatch; the token and the secret are never logged or stored. A
+  visitor who disconnects during the check is not logged as an outage.
   With 100 requests pending, new ones are dropped with a log line (still
   202). The `/api/v1` limiter applies too.
 - A new request emails the alert recipients (Settings → Email) in the
@@ -949,6 +959,94 @@ characters). An invite is still the admin's choice; there is no sign-up.
   request on the Listeners page. Requests store the Cloudflare country, not
   an IP. Invited and dismissed requests are deleted 90 days after the
   decision, by the daily prune.
+
+#### Invite links
+
+The admin can also create a link (`{PUBLIC_URL}/listen#invite=<token>`) for
+one person, who then signs up with any email. Invite emails stay; links are
+an addition. Links live in `listener_links`.
+
+- The token is 32 random bytes. Only its SHA-256 is stored, and the URL is
+  shown once. It is in the URL fragment, which browsers never send, so it
+  stays out of server and proxy logs, analytics and Referer.
+- `POST /api/v1/listen/links/claim` `{ token, email, turnstile_token? }` is
+  public, with the Turnstile rules of invite requests and 10 claims per hour
+  per client. It answers 200 `{"ok": true}` or an error, nothing else.
+- **A claim proves nothing about the email.** It returns no ticket, sign-in
+  token or session and marks nothing used. When no Clerk account owns the
+  email, it creates one with no role and no password (only after the link and
+  the email are known to be usable), and then notes the email on the link's
+  pending listener row. An account owns an email only when that address is
+  verified on it; an unverified one counts for refusals only. When Clerk cannot
+  create the account the answer is 503 `clerk_unavailable`, and neither the row
+  nor the claims change. The visitor then signs in with the code Clerk
+  emails, which proves the email, and the first request to `/listen` accepts
+  the row. Clerk marks the address of an account made this way as verified;
+  that lets nobody in, because the emailed code is the only way to sign in.
+  Clerk invitation tickets and sign-in tokens are never used here: they verify
+  the email with no proof, and `ADMIN_ALLOWED_EMAILS` authorizes by email.
+- Unknown, expired, cancelled and used links, and links out of claims, all
+  answer 410 `link_invalid`. An email that is revoked, already a live listener
+  (other than the link's own row, or one it takes over, below), an admin (allow-list or role) or banned,
+  or that Clerk refuses, answers 409 `email_not_usable`, always the same. Every address of the
+  Clerk accounts that have the email is checked, and their user IDs. An
+  existing account is never changed.
+- A claim may be repeated (a typo) until accepted: 5 other emails at most per
+  link, refused ones included; repeating the current email is free and changes
+  nothing (an invitation an admin sent since stays).
+- Acceptance checks again. The row remembers the email an admin invited
+  (`listeners.invited_email`, NULL for a row only links made). While its email
+  is another one, it is accepted only while its link is open and claimed with
+  that email, so cancelling the link, or letting it expire, ends the pending
+  access. A row with the admin's invited email does not depend on a link: a
+  claim of that email, or a claim back to it after another one, leaves it
+  accepted after a sign-in with it (also on the account the admin's invite was
+  bound to), even though its emailed invitation was revoked. Resend makes the
+  current email the admin's own.
+- A row whose email came from a link (`listeners.via_link`) is never accepted
+  for a Clerk user who has a revoked row, even under another email. Resend and
+  Get link refuse such a person too (409 `was_revoked`). Acceptance marks the
+  claimed link used and ends the row's others, in one transaction.
+- A claim takes over the pending row an ended link left with the same email:
+  a friend whose link expired can use the same email with a new one. The row
+  must have been made by links only (no `invited_email`), never accepted or bound
+  to an account, not revoked, and all its links must have ended. The
+  new link is bound to it in the same transaction; a link that already has a
+  row keeps its own, and the left row goes (its ended links move along).
+  A row an admin invited by email, re-sent or re-granted is never taken over
+  by an unrelated link (409 `email_not_usable`).
+- A link's first claim on an emailed invitation's row, and a claim with another
+  email, revoke that Clerk invitation.
+- Creating, claiming and cancelling links, and accepting, revoking and
+  re-granting listeners take one advisory lock, so a claim and an accept
+  cannot make two people.
+- A revoked person returns only through Re-grant, which keeps the row and its
+  history.
+- Links are deleted 90 days after they end, by the daily prune, and with the
+  last of its links the pending row that only they made. A pending row without
+  its link is not accepted.
+
+**Unused accounts.** A claim can leave a Clerk account nobody uses (a typo, a
+link that ended). These stay for now. The accounts our own create call made are
+recorded in `listener_link_accounts` (the record outlives its link and listener
+rows), with whether a listener was ever bound to one, and every email an admin
+ever invited in `listener_invited_emails`. Nothing reads these yet; a later
+cleanup could not find them out afterwards. When recording fails, the log says
+so (ERROR) and the claim goes on.
+
+**Invite email.** The admin edits the invite email (subject, heading, message
+and button; plain text with `{email}` and `{site}`), stored in `settings`. An
+invitation is created in Clerk without Clerk's email, and sent over the app's
+own SMTP in the alert layout (escaped, one header line, at most 8 s). If that
+is not possible, that invitation is revoked and a new one is sent by Clerk. A
+failed send may still have arrived, so at most one invitation stays alive: when
+the first cannot be revoked, no second is made (`email_via` is `none`, and the
+row keeps the first). An email whose link cannot go on the button is not sent.
+Resend first looks for an account with the email verified: one gets the role
+(when it has none) and a plain `/listen` link instead of an invitation. The row
+is stored even when the admin's browser leaves meanwhile.
+The invitation URL signs its holder up, so it is never logged or returned.
+Only the SMTP host and sender are needed, not alert recipients.
 
 **Listening now.** The admin Listeners page shows who is on `/listen` right
 now. The page sends its state on load, on every change and every 30 s while
@@ -966,27 +1064,29 @@ out revoked listeners. Nothing is stored for an admin previewing the page.
 **Sign-in from `/`.** With listen along on, the header of `/` and `/listen`
 has a small account control:
 
-- Signed out: a Sign in button. It opens Clerk's sign-in as a modal. After
-  sign-in the page asks `/api/v1/listen/me`: 200 goes to `/listen`, 403 stays
-  on `/` with "Request an invite" in the menu.
+- Signed out: Sign in links to `/sign-in`, a prerendered page with Clerk's
+  embedded sign-in. After sign-in the page asks `/api/v1/listen/me`: people
+  who may listen go to `/listen`, others return to the safe `redirect_url`
+  (see below) or `/`, with "Request an invite" in the menu.
 - Signed in: an avatar that opens a menu with Listen along (when allowed),
   Request an invite (when not), Manage profile (Clerk's profile modal, with
   account deletion hidden) and Sign out.
 - With listen along off, the header looks as before.
 - Clerk loads lazily on `/`. A visitor with no sign-in cookie (Clerk's
   `__client_uat` unset or 0) loads no Clerk code until they click Sign in.
-  With the cookie set, Clerk loads to show the avatar.
+  With the cookie set, Clerk loads to show the avatar. `/sign-in` always
+  loads it.
 
 Redirect rules:
 
-- Clerk always returns to the public page that opened it: sign-in never
-  lands on a Clerk-hosted page or under `/admin`.
+- Sign-in stays on the public site: it never lands on a Clerk-hosted page or
+  under `/admin`.
 - An invitation link (`/listen?__clerk_ticket=…&__clerk_status=sign_up`)
   opens sign-up on `/listen` and stays there.
 - A `redirect_url` or `return_to` parameter is used only when it is a
   same-origin path of the public site: it starts with `/`, not with `//`,
   has no `\` or control characters, and is not under `/admin`. Anything
-  else is ignored.
+  else is ignored. `/sign-in` is never a target itself.
 - Sign out stays on the current page: `/listen` shows its sign-in card, `/`
   stays `/`.
 - The admin keeps its own sign-in at `/admin`.
@@ -994,12 +1094,12 @@ Redirect rules:
 **CSP.** The public site's CSP adds `media-src 'self'`. `/listen` has its own
 CSP: the hashes of its own inline scripts, Clerk's hosts for scripts, frames
 and requests, `https://img.clerk.com` for images and the bucket origin for
-`media-src`. With listen along and Clerk on, `/` gets the same Clerk sources
-(not the bucket origin, since no audio plays there); the 404 page keeps the
-site CSP.
+`media-src`. With listen along and Clerk on, `/` and `/sign-in` get the same
+Clerk sources (not the bucket origin, since no audio plays there); the 404
+page keeps the site CSP.
 
-The Clerk sources follow Clerk's CSP guide, the same on `/`, `/listen` and
-the admin SPA (`admin.ClerkCSPSources`):
+The Clerk sources follow Clerk's CSP guide, the same on `/`, `/sign-in`,
+`/listen` and the admin SPA (`admin.ClerkCSPSources`):
 
 - `script-src`: the Frontend API host, `https://challenges.cloudflare.com`
   and `https://*.protect.clerk.com`;
@@ -1164,9 +1264,9 @@ against the API origin) and its content type fits the slot (svg, png or ico).
   rejects sign-ups that its policy requires to be checked. The CSP still
   lists only Clerk's own hosts and Cloudflare Turnstile.
 - Sign-in from `/` follows only same-origin `redirect_url` / `return_to`
-  paths (a leading `/`, never `//`, a `\`, control characters or `/admin`),
-  so it cannot be used as an open redirect. Clerk is allowed in the CSP of
-  `/` only when listen along is on, and it loads only on demand: visitors
+  paths (a leading `/`, never `//`, a `\`, control characters, `/admin` or
+  `/sign-in`), so it cannot be used as an open redirect. Clerk is allowed in
+  the CSP of `/` and `/sign-in` only when listen along is on, and it loads only on demand: visitors
   with no sign-in cookie fetch no Clerk code.
 - Listen along (`/listen`): the `listeners` table, not the Clerk role,
   decides access, and it is read on every request, so a revoke cuts access on
@@ -1185,6 +1285,14 @@ against the API origin) and its content type fits the slot (svg, png or ico).
   email never replaces the first name and message. The `listener.requested`
   audit row keeps the requester's email after the request itself is deleted
   (90 days after the decision), like the rest of the audit log.
+- Invite links: a claim proves nothing about the email, so it yields no
+  ticket, token or session and changes no existing account; only Clerk's
+  emailed code signs anyone in. Admin, revoked and banned people are refused
+  with one generic answer. Anyone with a link can learn whether an email is
+  usable with it, for at most 5 emails. Only the token's hash is stored; the
+  token is never logged or audited.
+- Clerk accounts that claims create stay, also unused ones. The app never
+  deletes a Clerk account.
 - Listening now stores no IP address: only the country from Cloudflare, the
   device and browser family from the User-Agent, and the listener's email and
   state, in Redis for 90 s.

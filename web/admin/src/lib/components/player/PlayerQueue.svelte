@@ -10,6 +10,7 @@
 	import type { PlayerTrack } from '#lib/types.js';
 	import type { AudioStatusList } from '#lib/listenAudio.js';
 	import AudioStatusBadge from '../AudioStatusBadge.svelte';
+	import { audioShown } from '#lib/audioStatus.js';
 
 	// The next tracks of the Spotify queue and a search to add more. The Web
 	// API cannot remove or reorder queue items, so neither is offered.
@@ -45,11 +46,7 @@
 			<p class="flex min-w-0 items-center gap-1.5 text-sm font-medium text-ink">
 				<span class="truncate" dir="auto" title={t.name}>{t.name}</span>
 				{#if index !== null}
-					<AudioStatusBadge
-						status={audio?.data[t.id]}
-						enabled={audio?.listen_enabled ?? false}
-						compact
-					/>
+					<AudioStatusBadge status={audio?.data[t.id]} enabled={audioShown(audio)} compact />
 				{/if}
 			</p>
 			<p class="truncate text-xs text-ink-soft" dir="auto">

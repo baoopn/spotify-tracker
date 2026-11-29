@@ -36,6 +36,8 @@ type ListenOptions struct {
 	// ClientHash hashes the client IP (salted, one-way) for their rate limit.
 	Requests   RequestSubmitter
 	ClientHash func(ip string) string
+	// Links handles invite link claims (nil: 503, Clerk is not configured).
+	Links LinkClaimer
 	// TurnstileSiteKey, when set, turns the Turnstile check on: a request
 	// needs turnstile_token (verified by Requests).
 	TurnstileSiteKey string
@@ -97,6 +99,13 @@ func (h *Handler) mountListen(r chi.Router) {
 				return
 			}
 			h.listenRequest(w, r)
+		})
+		r.Post("/links/claim", func(w http.ResponseWriter, r *http.Request) {
+			if !o.Enabled {
+				writeError(w, http.StatusNotFound, "listen_disabled", "listen along is not enabled")
+				return
+			}
+			h.listenClaim(w, r)
 		})
 		r.Group(func(r chi.Router) {
 			switch {

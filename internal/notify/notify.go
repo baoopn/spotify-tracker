@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/mail"
 	"net/smtp"
 	"strconv"
 	"strings"
@@ -88,7 +89,7 @@ func (n *Notifier) Send(ctx context.Context, to []string, e Email) error {
 	if err != nil {
 		return err
 	}
-	return n.sendTo(cfg, to, e)
+	return n.sendTo(ctx, cfg, to, e)
 }
 
 // Configured reports whether alert emails can be sent (SMTP host, sender
@@ -98,23 +99,30 @@ func (n *Notifier) Configured(ctx context.Context) bool {
 	return err == nil && cfg.Enabled()
 }
 
+// Usable reports whether mail can be sent to given recipients (SMTP host and
+// sender; the alert recipients do not matter).
+func (n *Notifier) Usable(ctx context.Context) bool {
+	cfg, err := n.config(ctx)
+	return err == nil && cfg.Host != "" && cfg.From != ""
+}
+
 // SendTest sends the admin dashboard's test email (see TestEmail).
 func (n *Notifier) SendTest(ctx context.Context, to []string, sentBy string) error {
 	cfg, err := n.config(ctx)
 	if err != nil {
 		return err
 	}
-	return n.sendTo(cfg, to, TestEmail(sentBy, cfg.Host, n.Brand(), time.Now()))
+	return n.sendTo(ctx, cfg, to, TestEmail(sentBy, cfg.Host, n.Brand(), time.Now()))
 }
 
-func (n *Notifier) sendTo(cfg SMTPConfig, to []string, e Email) error {
+func (n *Notifier) sendTo(ctx context.Context, cfg SMTPConfig, to []string, e Email) error {
 	if len(to) > 0 {
 		cfg.To = to
 	}
 	if cfg.Host == "" || cfg.From == "" || len(cfg.To) == 0 {
 		return errors.New("email is not configured: host, from and at least one recipient are required")
 	}
-	return n.send(cfg, e)
+	return n.send(ctx, cfg, e)
 }
 
 // TestEmail is the "email alerts are working" message sent from Settings →
@@ -159,7 +167,7 @@ func (n *Notifier) Once(ctx context.Context, key string, ttl time.Duration, e Em
 	if !ok {
 		return
 	}
-	if err := n.send(cfg, e); err != nil {
+	if err := n.send(ctx, cfg, e); err != nil {
 		// Release the key so the alert is retried on the next check.
 		_ = n.rdb.Del(ctx, dedupePrefix+key).Err()
 		n.log.ErrorContext(ctx, "send alert email failed", slog.String("subject", subject), logging.Err(err))
@@ -168,12 +176,22 @@ func (n *Notifier) Once(ctx context.Context, key string, ttl time.Duration, e Em
 	n.log.InfoContext(ctx, "alert email sent", slog.String("subject", subject), slog.Int("recipients", len(cfg.To)))
 }
 
-func (n *Notifier) send(cfg SMTPConfig, e Email) error {
+func (n *Notifier) send(ctx context.Context, cfg SMTPConfig, e Email) error {
 	msg, err := Message(cfg.From, cfg.To, e, n.Brand(), time.Now())
 	if err != nil {
 		return err
 	}
-	return deliver(cfg, msg)
+	return deliver(ctx, cfg, msg)
+}
+
+// envelopeFrom is the bare address for MAIL FROM: From may be "Name <a@b>",
+// which only the From header may carry. A From that does not parse is used as
+// it is.
+func envelopeFrom(from string) string {
+	if a, err := mail.ParseAddress(from); err == nil {
+		return a.Address
+	}
+	return from
 }
 
 // smtpTimeout bounds one delivery, from dial to QUIT; dialTimeout bounds the
@@ -188,16 +206,21 @@ var (
 // deliver sends msg over SMTP. Port 465 uses implicit TLS; other ports
 // upgrade with STARTTLS when the server offers it. It authenticates only
 // when the server advertises AUTH, and fails if credentials are set but it
-// does not. The whole exchange must finish within smtpTimeout.
-func deliver(cfg SMTPConfig, msg []byte) error {
+// does not. The whole exchange must finish within smtpTimeout, and before
+// ctx's deadline.
+func deliver(ctx context.Context, cfg SMTPConfig, msg []byte) error {
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	tlsConfig := &tls.Config{ServerName: cfg.Host, MinVersion: tls.VersionTLS12, RootCAs: smtpRootCAs}
 
-	conn, err := (&net.Dialer{Timeout: dialTimeout}).Dial("tcp", addr)
+	deadline := time.Now().Add(smtpTimeout)
+	if d, ok := ctx.Deadline(); ok && d.Before(deadline) {
+		deadline = d
+	}
+	conn, err := (&net.Dialer{Timeout: dialTimeout}).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return err
 	}
-	if err := conn.SetDeadline(time.Now().Add(smtpTimeout)); err != nil {
+	if err := conn.SetDeadline(deadline); err != nil {
 		_ = conn.Close()
 		return err
 	}
@@ -228,7 +251,7 @@ func deliver(cfg SMTPConfig, msg []byte) error {
 			return err
 		}
 	}
-	if err := c.Mail(cfg.From); err != nil {
+	if err := c.Mail(envelopeFrom(cfg.From)); err != nil {
 		return err
 	}
 	for _, to := range cfg.To {
@@ -246,7 +269,10 @@ func deliver(cfg SMTPConfig, msg []byte) error {
 	if err := w.Close(); err != nil {
 		return err
 	}
-	return c.Quit()
+	// The server accepted the message: a failed goodbye is not a failed send
+	// (an invite would go out a second time).
+	_ = c.Quit()
+	return nil
 }
 
 // ParseRecipients splits a comma-separated address list.

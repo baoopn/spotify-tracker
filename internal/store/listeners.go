@@ -32,6 +32,8 @@ type Listener struct {
 	AcceptedAt        *time.Time
 	RevokedAt         *time.Time
 	LastSeenAt        *time.Time
+	// ViaLink means the email came from an invite link claim.
+	ViaLink bool
 }
 
 // NewListener is a listener to invite.
@@ -48,15 +50,17 @@ var (
 	ErrListenerExists = errors.New("listener already exists")
 	// ErrListenerRevoked means the listener is already revoked.
 	ErrListenerRevoked = errors.New("listener already revoked")
+	// ErrListenerNotRevoked means there is nothing to re-grant.
+	ErrListenerNotRevoked = errors.New("listener is not revoked")
 )
 
 const listenerColumns = `id, email, status, clerk_user_id, clerk_invitation_id, invited_by, invited_at,
-	accepted_at, revoked_at, last_seen_at`
+	accepted_at, revoked_at, last_seen_at, via_link`
 
 func scanListener(row pgx.Row) (Listener, error) {
 	var l Listener
 	err := row.Scan(&l.ID, &l.Email, &l.Status, &l.ClerkUserID, &l.ClerkInvitationID, &l.InvitedBy,
-		&l.InvitedAt, &l.AcceptedAt, &l.RevokedAt, &l.LastSeenAt)
+		&l.InvitedAt, &l.AcceptedAt, &l.RevokedAt, &l.LastSeenAt, &l.ViaLink)
 	return l, err
 }
 
@@ -103,42 +107,154 @@ func (q *Queries) GetListener(ctx context.Context, id int64) (Listener, error) {
 
 // CreateListener adds an invited listener. ErrListenerExists when a live row
 // already has the email or Clerk user.
-func (q *Queries) CreateListener(ctx context.Context, n NewListener) (Listener, error) {
-	l, err := scanListener(q.db.QueryRow(ctx, `INSERT INTO listeners (email, invited_by, clerk_user_id, clerk_invitation_id)
-		VALUES ($1, $2, $3, $4) RETURNING `+listenerColumns,
-		strings.ToLower(strings.TrimSpace(n.Email)), n.InvitedBy, n.ClerkUserID, n.ClerkInvitationID))
-	if err != nil {
-		return Listener{}, listenerErr("create listener", err)
-	}
-	return l, nil
-}
-
-// SetListenerInvitation stores a new Clerk invitation ID on a still invited
-// listener (domain.ErrNotFound otherwise).
-func (q *Queries) SetListenerInvitation(ctx context.Context, id int64, invitationID string) (Listener, error) {
-	l, err := scanListener(q.db.QueryRow(ctx, `UPDATE listeners SET clerk_invitation_id = $2
-		WHERE id = $1 AND status = 'invited' RETURNING `+listenerColumns, id, invitationID))
-	if err != nil {
-		return Listener{}, listenerErr("set listener invitation", err)
-	}
-	return l, nil
-}
-
-// RevokeListener revokes a listener: domain.ErrNotFound when there is no
-// such row, ErrListenerRevoked when it is already revoked.
-func (q *Queries) RevokeListener(ctx context.Context, id int64) (Listener, error) {
-	l, err := scanListener(q.db.QueryRow(ctx, `UPDATE listeners SET status = 'revoked', revoked_at = now()
-		WHERE id = $1 AND status <> 'revoked' RETURNING `+listenerColumns, id))
-	if errors.Is(err, pgx.ErrNoRows) {
-		if _, gerr := q.GetListener(ctx, id); gerr != nil {
-			return Listener{}, gerr
+func (s *Store) CreateListener(ctx context.Context, n NewListener) (Listener, error) {
+	var out Listener
+	email := strings.ToLower(strings.TrimSpace(n.Email))
+	err := s.InTx(ctx, func(q *Queries) error {
+		if err := lockListenerLinks(ctx, q); err != nil {
+			return err
 		}
-		return Listener{}, ErrListenerRevoked
-	}
+		if err := recordInvite(ctx, q, email, n.ClerkUserID); err != nil {
+			return err
+		}
+		l, err := scanListener(q.db.QueryRow(ctx, `INSERT INTO listeners
+				(email, invited_by, clerk_user_id, clerk_invitation_id, invited_email, invited_user_id)
+			VALUES ($1, $2, $3, $4, $1, $3) RETURNING `+listenerColumns, email, n.InvitedBy, n.ClerkUserID, n.ClerkInvitationID))
+		if err != nil {
+			return listenerErr("create listener", err)
+		}
+		out = l
+		return nil
+	})
+	return out, err
+}
+
+// SetListenerInvitation stores a new Clerk invitation ID on a listener still
+// invited with email (domain.ErrNotFound otherwise: the invitation went to an
+// address that is no longer the row's). The admin invited that email from then on.
+func (s *Store) SetListenerInvitation(ctx context.Context, id int64, email, invitationID string) (Listener, error) {
+	var out Listener
+	err := s.InTx(ctx, func(q *Queries) error {
+		if err := lockListenerLinks(ctx, q); err != nil {
+			return err
+		}
+		l, err := scanListener(q.db.QueryRow(ctx, `UPDATE listeners SET clerk_invitation_id = $2,
+				invited_email = email, invited_user_id = NULL
+			WHERE id = $1 AND status = 'invited' AND email = $3 RETURNING `+listenerColumns, id, invitationID, email))
+		if err != nil {
+			return listenerErr("set listener invitation", err)
+		}
+		out = l
+		return recordInvite(ctx, q, email, nil)
+	})
+	return out, err
+}
+
+// ApproveListener makes a pending listener (still with email) the admin's own
+// invite of an existing account: bound to it, independent of links and with
+// no Clerk invitation. domain.ErrNotFound when it is no longer pending with
+// that email, ErrListenerExists when the account has another live row.
+func (s *Store) ApproveListener(ctx context.Context, id int64, email, clerkUserID string) (Listener, error) {
+	var out Listener
+	err := s.InTx(ctx, func(q *Queries) error {
+		if err := lockListenerLinks(ctx, q); err != nil {
+			return err
+		}
+		l, err := scanListener(q.db.QueryRow(ctx, `UPDATE listeners SET clerk_user_id = $3, clerk_invitation_id = NULL,
+				via_link = false, invited_email = email, invited_user_id = $3
+			WHERE id = $1 AND status = 'invited' AND email = $2 RETURNING `+listenerColumns, id, email, clerkUserID))
+		if err != nil {
+			return listenerErr("approve listener", err)
+		}
+		out = l
+		return recordInvite(ctx, q, email, &clerkUserID)
+	})
+	return out, err
+}
+
+// WasRevoked reports whether the email, or the Clerk user ("" for none), has
+// a revoked row. Such a person returns only through Re-grant, never a link.
+func (q *Queries) WasRevoked(ctx context.Context, email, clerkUserID string) (bool, error) {
+	var revoked bool
+	err := q.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM listeners WHERE status = 'revoked'
+		AND (email = $1 OR ($2 <> '' AND clerk_user_id = $2)))`, email, clerkUserID).Scan(&revoked)
 	if err != nil {
-		return Listener{}, listenerErr("revoke listener", err)
+		return false, fmt.Errorf("was revoked: %w", err)
 	}
-	return l, nil
+	return revoked, nil
+}
+
+// RevokeListener revokes a listener and ends its invite links:
+// domain.ErrNotFound when there is no such row, ErrListenerRevoked when it is
+// already revoked.
+func (s *Store) RevokeListener(ctx context.Context, id int64) (Listener, error) {
+	var out Listener
+	err := s.InTx(ctx, func(q *Queries) error {
+		if err := lockListenerLinks(ctx, q); err != nil {
+			return err
+		}
+		l, err := scanListener(q.db.QueryRow(ctx, `UPDATE listeners SET status = 'revoked', revoked_at = now()
+			WHERE id = $1 AND status <> 'revoked' RETURNING `+listenerColumns, id))
+		if errors.Is(err, pgx.ErrNoRows) {
+			if _, gerr := q.GetListener(ctx, id); gerr != nil {
+				return gerr
+			}
+			return ErrListenerRevoked
+		}
+		if err != nil {
+			return listenerErr("revoke listener", err)
+		}
+		out = l
+		return cancelLinksOf(ctx, q, id)
+	})
+	return out, err
+}
+
+// Regrant says how a revoked listener comes back.
+type Regrant struct {
+	// Active keeps the row's Clerk user and acceptance. Otherwise the row is
+	// invited again, bound to ClerkUserID (nil for none), with the new
+	// invitation.
+	Active                         bool
+	ClerkUserID, ClerkInvitationID *string
+}
+
+// RegrantListener brings a revoked listener back on the same row. It is the
+// only way back for a revoked person: the row stops being link-created and
+// its links end. domain.ErrNotFound, ErrListenerNotRevoked, or
+// ErrListenerExists when a live row has the email or Clerk user.
+func (s *Store) RegrantListener(ctx context.Context, id int64, g Regrant) (Listener, error) {
+	var out Listener
+	err := s.InTx(ctx, func(q *Queries) error {
+		if err := lockListenerLinks(ctx, q); err != nil {
+			return err
+		}
+		sql, args := `UPDATE listeners SET status = 'active', revoked_at = NULL, via_link = false,
+				invited_email = email, invited_user_id = clerk_user_id
+			WHERE id = $1 AND status = 'revoked' RETURNING `, []any{id}
+		if !g.Active {
+			sql, args = `UPDATE listeners SET status = 'invited', revoked_at = NULL, accepted_at = NULL, via_link = false,
+					invited_email = email, invited_user_id = $2,
+					clerk_user_id = $2, clerk_invitation_id = $3
+				WHERE id = $1 AND status = 'revoked' RETURNING `, []any{id, g.ClerkUserID, g.ClerkInvitationID}
+		}
+		l, err := scanListener(q.db.QueryRow(ctx, sql+listenerColumns, args...))
+		if errors.Is(err, pgx.ErrNoRows) {
+			if _, gerr := q.GetListener(ctx, id); gerr != nil {
+				return gerr
+			}
+			return ErrListenerNotRevoked
+		}
+		if err != nil {
+			return listenerErr("regrant listener", err)
+		}
+		out = l
+		if err := recordInvite(ctx, q, l.Email, l.ClerkUserID); err != nil {
+			return err
+		}
+		return cancelLinksOf(ctx, q, id)
+	})
+	return out, err
 }
 
 // ListenerForUser finds the live listener row for a signed-in Clerk user:
@@ -159,22 +275,53 @@ func (q *Queries) ListenerForUser(ctx context.Context, clerkUserID, email string
 	return l, nil
 }
 
-// AcceptListener marks an invited listener active for clerkUserID. accepted
-// is false when the row was not invited any more (or bound to another
-// user); the current row is returned then.
-func (q *Queries) AcceptListener(ctx context.Context, id int64, clerkUserID string) (Listener, bool, error) {
-	l, err := scanListener(q.db.QueryRow(ctx, `UPDATE listeners
-		SET status = 'active', clerk_user_id = $2, accepted_at = now(), last_seen_at = now()
-		WHERE id = $1 AND status = 'invited' AND (clerk_user_id IS NULL OR clerk_user_id = $2)
-		RETURNING `+listenerColumns, id, clerkUserID))
-	if errors.Is(err, pgx.ErrNoRows) {
-		cur, gerr := q.GetListener(ctx, id)
-		return cur, false, gerr
-	}
-	if err != nil {
-		return Listener{}, false, listenerErr("accept listener", err)
-	}
-	return l, true, nil
+// AcceptListener marks an invited listener active for clerkUserID, signed in
+// with the verified email, and ends its invite links (the claimed one is
+// used). accepted is false, and the current row is returned, when it may not
+// be accepted: no longer invited, bound to another user, now invited with
+// another email (a claim changed it), or its email came from a link and either
+//   - that link is cancelled, expired or claimed with another email, and no
+//     admin invited this email, or
+//   - the user or the email was revoked before (even under another email).
+func (s *Store) AcceptListener(ctx context.Context, id int64, clerkUserID, email string) (Listener, bool, error) {
+	var out Listener
+	accepted := false
+	email = strings.ToLower(strings.TrimSpace(email))
+	err := s.InTx(ctx, func(q *Queries) error {
+		if err := lockListenerLinks(ctx, q); err != nil {
+			return err
+		}
+		l, err := scanListener(q.db.QueryRow(ctx, `UPDATE listeners l
+			SET status = 'active', clerk_user_id = $2, accepted_at = now(), last_seen_at = now()
+			WHERE id = $1 AND status = 'invited' AND (clerk_user_id = $2 OR (clerk_user_id IS NULL AND email = $3))
+				AND (NOT via_link OR (
+					NOT EXISTS (SELECT 1 FROM listeners r WHERE r.status = 'revoked'
+						AND (r.clerk_user_id = $2 OR r.email IN (l.email, $3)))
+					AND (invited_email = email OR EXISTS (SELECT 1 FROM listener_links k
+						WHERE k.listener_id = l.id AND k.claimed_email = l.email AND `+linkOpen+`))))
+			RETURNING `+listenerColumns, id, clerkUserID, email))
+		if errors.Is(err, pgx.ErrNoRows) {
+			out, err = q.GetListener(ctx, id)
+			return err
+		}
+		if err != nil {
+			return listenerErr("accept listener", err)
+		}
+		out, accepted = l, true
+		if err := recordBound(ctx, q, clerkUserID); err != nil {
+			return err
+		}
+		// The claimed link is used; any other open link of the row is over.
+		_, err = q.db.Exec(ctx, `UPDATE listener_links SET
+				used_at = CASE WHEN claimed_email = $2 THEN now() END,
+				cancelled_at = CASE WHEN claimed_email = $2 THEN NULL ELSE now() END
+			WHERE listener_id = $1 AND `+linkOpen, id, l.Email)
+		if err != nil {
+			return fmt.Errorf("end listener links: %w", err)
+		}
+		return nil
+	})
+	return out, accepted, err
 }
 
 // TouchListener records that a listener was seen, at most every 5 minutes.

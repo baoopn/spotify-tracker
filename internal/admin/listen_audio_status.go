@@ -5,8 +5,9 @@ import (
 	"net/http"
 	"regexp"
 	"strings"
+	"sync"
+	"time"
 
-	"github.com/baoopn/spotify-tracker/internal/domain"
 	"github.com/baoopn/spotify-tracker/internal/logging"
 	"github.com/baoopn/spotify-tracker/internal/store"
 )
@@ -23,6 +24,28 @@ type audioStatusStore interface {
 }
 
 const maxAudioStatusIDs = 50
+
+// audioErrorTTL is how long the bucket is left alone after a failed check.
+const audioErrorTTL = 30 * time.Second
+
+// audioBackoff remembers until when the bucket is not asked (in memory, per
+// replica).
+type audioBackoff struct {
+	mu    sync.Mutex
+	until time.Time
+}
+
+func (b *audioBackoff) active(now time.Time) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return now.Before(b.until)
+}
+
+func (b *audioBackoff) fail(now time.Time) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.until = now.Add(audioErrorTTL)
+}
 
 var audioStatusID = regexp.MustCompile(`^[0-9A-Za-z]{22}$`)
 
@@ -42,7 +65,8 @@ func (a *API) audioStatusDB() audioStatusStore {
 // audioStatus reports, per track ID, whether it can be listened along: a
 // track_audio row (one query), and for the first ID (the current song) with
 // no row, the bucket itself (cached HEAD lookups), so a file uploaded since
-// the last sync shows at once. With listen along or storage off every track
+// the last sync shows at once (after a storage error the bucket is not asked
+// again for audioErrorTTL). With listen along or storage off every track
 // is unavailable.
 func (a *API) audioStatus(ctx context.Context, ids []string) (map[string]audioStatusView, error) {
 	out := make(map[string]audioStatusView, len(ids))
@@ -60,10 +84,11 @@ func (a *API) audioStatus(ctx context.Context, ids []string) (map[string]audioSt
 		ext, size := r.Ext, r.SizeBytes
 		out[id] = audioStatusView{Available: true, Ext: &ext, SizeBytes: &size}
 	}
-	if _, ok := rows[ids[0]]; !ok && a.AudioCheck != nil {
+	if _, ok := rows[ids[0]]; !ok && a.AudioCheck != nil && !a.audioBackoff.active(a.clock()) {
 		ext, found, err := a.AudioCheck.Find(ctx, ids[0])
 		switch {
 		case err != nil:
+			a.audioBackoff.fail(a.clock())
 			a.Log.WarnContext(ctx, "audio status: bucket check failed", logging.Err(err))
 		case found:
 			out[ids[0]] = audioStatusView{Available: true, Ext: &ext}
@@ -100,26 +125,4 @@ func (a *API) audioStatusRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"data": status, "listen_enabled": a.Listen.Enabled,
 		"audio_configured": a.Listen.AudioConfigured})
-}
-
-type overviewAudioView struct {
-	Available bool `json:"available"`
-}
-
-// overviewAudio is the overview's listen_audio for the track playing now:
-// nil when nothing plays or listen along is off, and nil (logged) on an
-// error, so it never fails the overview.
-func (a *API) overviewAudio(ctx context.Context, np *domain.NowPlaying) *overviewAudioView {
-	if !a.Listen.Enabled || np == nil || np.Track == nil || np.Track.ID == "" {
-		return nil
-	}
-	if !audioStatusID.MatchString(np.Track.ID) {
-		return &overviewAudioView{}
-	}
-	s, err := a.audioStatus(ctx, []string{np.Track.ID})
-	if err != nil {
-		a.Log.WarnContext(ctx, "overview: audio status failed", logging.Err(err))
-		return nil
-	}
-	return &overviewAudioView{Available: s[np.Track.ID].Available}
 }

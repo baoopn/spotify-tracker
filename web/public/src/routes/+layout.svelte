@@ -49,7 +49,9 @@
 	>
 
 	<div class="mx-auto flex min-h-dvh max-w-6xl flex-col px-4 sm:px-8">
-		<header class="flex items-center justify-between gap-4 py-4 sm:py-6">
+		<!-- Phones: icons only for Contact (below 480 px) and Sign in (below 368 px). The
+		     account menu hangs from the header there, so it stays on screen. -->
+		<header class="flex items-center justify-between gap-2 py-4 max-sm:relative sm:gap-4 sm:py-6">
 			<a href={resolve('/')} class="shrink-0 rounded-brand" aria-label="baoopn listening, home">
 				<!-- Listening sub-brand: primary badge in light mode, inverse in dark (>= 120 px wide). -->
 				<img
@@ -57,21 +59,21 @@
 					alt="baoopn listening"
 					width="320"
 					height="132"
-					class="h-[50px] w-auto sm:h-14 dark:hidden"
+					class="h-[50px] w-auto object-contain object-left max-sm:max-w-32 sm:h-14 dark:hidden"
 				/>
 				<img
 					src="/brand/wordmark_inverse"
 					alt="baoopn listening"
 					width="320"
 					height="132"
-					class="hidden h-[50px] w-auto sm:h-14 dark:block"
+					class="hidden h-[50px] w-auto object-contain object-left max-sm:max-w-32 sm:h-14 dark:block"
 				/>
 			</a>
-			<div class="flex shrink-0 items-center gap-3">
-				<!-- External link to the main site; icon-only on the narrowest phones. -->
+			<div class="flex shrink-0 items-center gap-2 sm:gap-3">
+				<!-- External link to the main site. -->
 				<a
 					href={CONTACT_URL}
-					class="btn btn-secondary max-[22.5rem]:w-11 max-[22.5rem]:min-w-11 max-[22.5rem]:px-0"
+					class="btn btn-secondary max-[30rem]:w-11 max-[30rem]:min-w-11 max-[30rem]:px-0"
 				>
 					<svg
 						viewBox="0 0 24 24"
@@ -86,7 +88,7 @@
 						<rect x="3" y="5" width="18" height="14" rx="2" />
 						<path d="m3.5 6.5 8.5 6.5 8.5-6.5" />
 					</svg>
-					<span class="max-[22.5rem]:sr-only">Contact</span>
+					<span class="max-[30rem]:sr-only">Contact</span>
 				</a>
 				<!-- Not on the error page: 404.html's CSP has no Clerk sources. -->
 				{#if !page.error}<AccountMenu />{/if}

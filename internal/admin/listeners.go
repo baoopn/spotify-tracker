@@ -30,8 +30,11 @@ type listenerAdminStore interface {
 	ListListeners(ctx context.Context) ([]store.Listener, error)
 	GetListener(ctx context.Context, id int64) (store.Listener, error)
 	CreateListener(ctx context.Context, n store.NewListener) (store.Listener, error)
-	SetListenerInvitation(ctx context.Context, id int64, invitationID string) (store.Listener, error)
+	SetListenerInvitation(ctx context.Context, id int64, email, invitationID string) (store.Listener, error)
+	ApproveListener(ctx context.Context, id int64, email, clerkUserID string) (store.Listener, error)
+	WasRevoked(ctx context.Context, email, clerkUserID string) (bool, error)
 	RevokeListener(ctx context.Context, id int64) (store.Listener, error)
+	RegrantListener(ctx context.Context, id int64, g store.Regrant) (store.Listener, error)
 	ListenerForUser(ctx context.Context, clerkUserID, email string) (store.Listener, error)
 	ListenerHistory(ctx context.Context, listenerID int64, limit int, cursor string) ([]store.ListenPlay, *string, error)
 }
@@ -42,9 +45,12 @@ func (a *API) mountListeners(r chi.Router) {
 	r.Get("/listeners", a.listListeners)
 	r.Get("/listeners/live", a.listenersLive)
 	a.mountListenRequests(r)
+	a.mountListenerLinks(r)
+	a.mountInviteEmail(r)
 	r.Post("/listeners", a.inviteListener)
 	r.Post("/listeners/{id}/resend", a.resendListener)
 	r.Post("/listeners/{id}/revoke", a.revokeListener)
+	r.Post("/listeners/{id}/regrant", a.regrantListener)
 	r.Get("/listeners/{id}/history", a.listenerHistory)
 }
 
@@ -149,94 +155,6 @@ func (a *API) clerkFailed(w http.ResponseWriter, r *http.Request, err error) {
 	writeError(w, http.StatusServiceUnavailable, "clerk_unavailable", "could not reach Clerk; try again")
 }
 
-func (a *API) inviteListener(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Email string `json:"email"`
-	}
-	if err := decode(r, &in); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_request", "invalid JSON body: "+err.Error())
-		return
-	}
-	email, ok := validEmail(in.Email)
-	if !ok {
-		writeValidation(w, map[string]string{"email": "must be a valid email address"})
-		return
-	}
-	l, found, ok := a.invite(w, r, email)
-	if !ok {
-		return
-	}
-	writeJSON(w, http.StatusCreated, map[string]any{"data": toListenerView(l), "invitation_sent": !found})
-}
-
-// invite invites a validated email: an existing Clerk account gets the
-// listener role, anyone else a Clerk invitation; then the row is created
-// and audited. found reports an existing account. On failure it writes the
-// error response and returns ok false. "Request an invite" uses it too.
-func (a *API) invite(w http.ResponseWriter, r *http.Request, email string) (l store.Listener, found, ok bool) {
-	ctx := r.Context()
-	db, cl := a.listenerDB(), a.listenerClerkAPI()
-	if _, err := db.ListenerForUser(ctx, "", email); err == nil {
-		writeError(w, http.StatusConflict, "listener_exists", "this email is already invited")
-		return l, false, false
-	} else if !errors.Is(err, domain.ErrNotFound) {
-		a.internal(w, r, err)
-		return l, false, false
-	}
-	userID, role, found, err := cl.FindUser(ctx, email)
-	if err != nil {
-		a.clerkFailed(w, r, err)
-		return l, false, false
-	}
-	n := store.NewListener{Email: email}
-	if u, ok := UserFrom(ctx); ok {
-		n.InvitedBy = u.Email
-	}
-	roleSet := false
-	if found {
-		// An existing account signs in at /listen; no invitation email.
-		// Its role is set only when it has none (an admin keeps theirs).
-		if role == "" {
-			lr := ListenerRole
-			if err := cl.SetRole(ctx, userID, &lr); err != nil {
-				a.clerkFailed(w, r, err)
-				return l, false, false
-			}
-			roleSet = true
-		}
-		n.ClerkUserID = &userID
-	} else {
-		invID, err := cl.Invite(ctx, email, a.Listen.URL)
-		if err != nil {
-			a.clerkFailed(w, r, err)
-			return l, false, false
-		}
-		n.ClerkInvitationID = &invID
-	}
-	l, err = db.CreateListener(ctx, n)
-	if err != nil {
-		if n.ClerkInvitationID != nil {
-			if rerr := cl.RevokeInvitation(ctx, *n.ClerkInvitationID); rerr != nil {
-				a.Log.WarnContext(ctx, "revoking an unused listener invitation failed", logging.Err(rerr))
-			}
-		}
-		if roleSet {
-			// Undo only the role this call set.
-			if rerr := cl.SetRole(ctx, userID, nil); rerr != nil {
-				a.Log.WarnContext(ctx, "removing an unused listener role failed", logging.Err(rerr))
-			}
-		}
-		if errors.Is(err, store.ErrListenerExists) {
-			writeError(w, http.StatusConflict, "listener_exists", "this email is already invited")
-			return l, false, false
-		}
-		a.internal(w, r, err)
-		return l, false, false
-	}
-	a.audit(r, "listener.invited", map[string]any{"id": l.ID, "email": l.Email, "existing_account": found})
-	return l, found, true
-}
-
 // listenerID parses {id} (a positive int64); false answers 404.
 func listenerID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	id, err := strconv.ParseInt(chi.URLParam(r, "id"), 10, 64)
@@ -245,57 +163,6 @@ func listenerID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 		return 0, false
 	}
 	return id, true
-}
-
-func (a *API) resendListener(w http.ResponseWriter, r *http.Request) {
-	id, ok := listenerID(w, r)
-	if !ok {
-		return
-	}
-	ctx := r.Context()
-	db, cl := a.listenerDB(), a.listenerClerkAPI()
-	l, err := db.GetListener(ctx, id)
-	if errors.Is(err, domain.ErrNotFound) {
-		writeError(w, http.StatusNotFound, "not_found", "listener not found")
-		return
-	} else if err != nil {
-		a.internal(w, r, err)
-		return
-	}
-	if l.Status != store.ListenerInvited {
-		writeError(w, http.StatusConflict, "not_pending", "this invitation is no longer pending")
-		return
-	}
-	if l.ClerkUserID != nil {
-		writeError(w, http.StatusConflict, "no_invitation",
-			"This person already has an account. Ask them to sign in at /listen.")
-		return
-	}
-	// Clerk has no resend: revoke the old invitation, then send a new one.
-	if l.ClerkInvitationID != nil {
-		if err := cl.RevokeInvitation(ctx, *l.ClerkInvitationID); err != nil {
-			a.Log.WarnContext(ctx, "revoking the old listener invitation failed", logging.Err(err))
-		}
-	}
-	invID, err := cl.Invite(ctx, l.Email, a.Listen.URL)
-	if err != nil {
-		a.clerkFailed(w, r, err)
-		return
-	}
-	l, err = db.SetListenerInvitation(ctx, id, invID)
-	if err != nil {
-		if rerr := cl.RevokeInvitation(ctx, invID); rerr != nil {
-			a.Log.WarnContext(ctx, "revoking an unused listener invitation failed", logging.Err(rerr))
-		}
-		if errors.Is(err, domain.ErrNotFound) {
-			writeError(w, http.StatusConflict, "not_pending", "this invitation is no longer pending")
-			return
-		}
-		a.internal(w, r, err)
-		return
-	}
-	a.audit(r, "listener.resent", map[string]any{"id": l.ID, "email": l.Email})
-	writeJSON(w, http.StatusOK, map[string]any{"data": toListenerView(l)})
 }
 
 // Clerk cleanup results of a revoke.

@@ -51,6 +51,9 @@ type Email struct {
 	Action *Action
 	// Note is small text under the button.
 	Note string
+	// Reason is the footer's "why you get this" line; empty is the line for
+	// alert recipients, with a link to the email settings.
+	Reason string
 }
 
 // LogoPath is where the header wordmark is served on the public site.
@@ -151,6 +154,10 @@ func safeURL(u string) string {
 	}
 	return u
 }
+
+// SafeURL reports whether an email button can link to u: an absolute http(s)
+// URL that is safe in an attribute. Other URLs are left out of the email.
+func SafeURL(u string) bool { return safeURL(u) != "" }
 
 // maxCode is how many characters of Code are shown.
 const maxCode = 500
@@ -269,6 +276,10 @@ func (e Email) text(b Brand) string {
 		line("Sent by spotify-tracker · " + b.Host + " (" + b.URL + ")")
 	} else {
 		line("Sent by spotify-tracker")
+	}
+	if e.Reason != "" {
+		line(e.Reason)
+		return s.String()
 	}
 	const why = "You get these because you're an alert recipient. Change it in Settings → Email alerts"
 	if v.SettingsURL != "" {

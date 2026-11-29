@@ -79,3 +79,11 @@ export type ListenRequestInput = {
 	/** The Turnstile token, when the config has a site key. */
 	turnstile_token?: string;
 };
+
+/** POST /api/v1/listen/links/claim (no sign-in): `{ ok: true }`, 410 link_invalid, 409 email_not_usable. */
+export type ListenLinkClaimInput = {
+	token: string;
+	email: string;
+	/** The Turnstile token, when the config has a site key. */
+	turnstile_token?: string;
+};

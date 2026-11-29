@@ -106,8 +106,7 @@ Sign-out is done client-side with Clerk (`clerk.signOut()`).
   ],
   "version": "1.2.3",
   "up_next": UpNext | null,
-  "listen_storage": ListenStorage | null,
-  "listen_audio": { "available": boolean } | null
+  "listen_storage": ListenStorage | null
 }
 ```
 `Summary = { total_plays, unique_tracks, unique_artists, listening_ms, first_played_at, last_played_at, enriched_tracks }`.
@@ -128,10 +127,6 @@ type UpNext = {
     artists: { id: string; name: string }[]; album_name: string; cover_image_url: string }[];
 };
 ```
-
-`listen_audio` says whether the track playing now has an audio file, as the
-audio status route answers it: null when nothing plays, listen along is off,
-or the check failed (logged; the overview never fails because of it).
 
 `listen_storage` sums up the listen-along audio files (one query over
 `track_audio` and the history). It is null when listen along or the S3
@@ -281,8 +276,11 @@ The token is never logged or audited.
 
 The Listeners page manages who may listen along at `/listen` (see
 [architecture.md](architecture.md#listen-along)). Inviting someone without a
-Clerk account sends a Clerk invitation email; its link lands on `listen_url`.
-Someone who already has an account gets no email: they sign in at `/listen`.
+Clerk account creates a Clerk invitation; its link lands on `listen_url`. The
+email is our own template over SMTP, or Clerk's email when SMTP is off or
+fails (see [Invite email](#invite-email)). Someone who already has an account
+gets no invitation: they sign in at `/listen` (and get the template with a
+plain link when SMTP works).
 The `listeners` table decides access, so a revoke takes effect on the
 listener's next request. None of these routes are reachable through MCP.
 
@@ -304,11 +302,16 @@ type Listener = {
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/admin/api/listeners` | – | `{ data: Listener[], listen_enabled: boolean, audio_configured: boolean, listen_url: string }`: active, then invited, then revoked, newest invitation first (at most 500) |
-| POST | `/admin/api/listeners` | `{ "email": string }` | `201 { data: Listener, invitation_sent: boolean }` (`false` for an existing account) |
-| POST | `/admin/api/listeners/{id}/resend` | – | `{ data: Listener }`: revokes the old Clerk invitation and sends a new one |
+| POST | `/admin/api/listeners` | `{ "email": string }` | `201 { data: Listener, invitation_sent: boolean, email_via: EmailVia }` |
+| POST | `/admin/api/listeners/{id}/resend` | – | `{ data: Listener, email_via: EmailVia }`: revokes the old Clerk invitation and sends a new one; someone who has an account by now is bound to it and gets a plain link instead |
 | POST | `/admin/api/listeners/{id}/revoke` | – | `{ data: Listener, clerk_cleanup: "ok" \| "failed" \| "skipped" }` |
+| POST | `/admin/api/listeners/{id}/regrant` | – | `{ data: Listener, invitation_sent: boolean, email_via: EmailVia }`: brings a revoked listener back on the same row |
 | GET | `/admin/api/listeners/{id}/history?limit=&cursor=` | – | `{ data: ListenPlay[], next_cursor: string \| null }`: the listener's counted plays (any status, revoked too), newest first; `limit` 1 to 100, default 50 |
 | GET | `/admin/api/listeners/live` | – | `{ data: LivePresence[] }`: who is on `/listen` right now (presence lasts 90 s after the last ping), listening first, then following, then idle, each by `since`; revoked listeners are left out |
+
+`EmailVia = "smtp" | "clerk" | "none"`: how the invite email went out.
+`invitation_sent` is `false` for an existing account, and when no email went
+out (`none`: SMTP failed and the invitation could not be replaced; use Resend).
 
 `listen_enabled` mirrors `LISTEN_ENABLED`, `audio_configured` reports whether
 the S3 settings are complete, and `listen_url` is `PUBLIC_URL + "/listen"`.
@@ -330,11 +333,58 @@ type JoinRequest = {
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/admin/api/listeners/requests?status=pending\|dismissed\|all` | – | `{ data: JoinRequest[], pending: number }`, newest first (at most 200); default `pending`; `400 invalid_status` otherwise |
-| POST | `/admin/api/listeners/requests/{id}/invite` | – | `201 { data: Listener, invitation_sent, request: JoinRequest }`: the same steps and errors as `POST /admin/api/listeners`, then the request is `invited`. When the email is already a listener: `200` with that listener, `invitation_sent: false`, and the request marked `invited`. `409 not_pending`, `404 not_found` |
+| POST | `/admin/api/listeners/requests/{id}/invite` | – | `201 { data: Listener, invitation_sent, email_via, request: JoinRequest }`: the same steps and errors as `POST /admin/api/listeners`, then the request is `invited`. When the email is already a listener: `200` with that listener, `invitation_sent: false`, `email_via: "none"`, and the request marked `invited`. `409 not_pending`, `404 not_found` |
 | POST | `/admin/api/listeners/requests/{id}/dismiss` | – | `{ request: JoinRequest }`; `409 not_pending`, `404 not_found` |
 
 `GET /admin/api/listeners` also returns `pending_requests` (a count for the
 badge).
+
+### Invite links
+
+An invite link lets one person in with any email they choose, within 7 days
+(see [architecture.md](architecture.md#invite-links) for what a claim may do).
+
+```ts
+type Link = {
+  id: number
+  label: string | null                // up to 80 characters
+  listener_id: number | null          // the pending listener it is for, or made by its first claim
+  email: string | null                // what the last claim gave; unproven until "used"
+  status: "open" | "claimed" | "used" | "cancelled" | "expired"
+  created_by: string; created_at: string; expires_at: string; used_at: string | null
+}
+```
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| POST | `/admin/api/listeners/links` | `{ "label"?: string, "listener_id"?: number }` | `201 { data: Link, url: string }`. `url` is shown once and cannot be read again. With `listener_id` (an `invited` listener) earlier open links of it are cancelled |
+| GET | `/admin/api/listeners/links` | – | `{ data: Link[] }`, newest first (at most 200) |
+| POST | `/admin/api/listeners/links/{id}/cancel` | – | `{ data: Link }` |
+
+Errors: `422 validation_failed` with `fields.label`; `404 not_found`;
+`409 not_pending` (the listener is not `invited`); `409 was_revoked` (its email
+or account has a revoked row, so no claim could succeed); `409 too_many_links` (50
+links are open or claimed); `409 not_open` (cancelling a link that ended).
+Cancelling a claimed link ends its pending access; after acceptance it
+changes nothing.
+
+### Invite email
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| GET | `/admin/api/listeners/email-template` | – | `InviteEmail` |
+| PUT | `/admin/api/listeners/email-template` | `{ subject, heading, message, button }` | `InviteEmail` |
+| DELETE | `/admin/api/listeners/email-template` | – | `InviteEmail` (the default) |
+| POST | `/admin/api/listeners/email-template/preview` | `{ subject, heading, message, button }` | `{ subject, html, text }` with sample values and a dummy link; saves nothing |
+| POST | `/admin/api/listeners/email-template/test` | `{ subject, heading, message, button }`, or no body for the saved template | `{ "ok": true }` or `{ "ok": false, "error": "…" }`: sent to the signed-in admin only |
+
+`InviteEmail = { subject, heading, message, button, is_default: boolean, smtp_configured: boolean }`.
+All four are plain text, 1 to 120, 120, 2000 and 40 characters; control
+characters are dropped (`message` keeps line breaks; each line is a
+paragraph). `{email}` and `{site}` are filled in; any other `{...}` is `422
+validation_failed` on that field. `smtp_configured` needs only an SMTP host
+and a sender. Test: at most 10 per hour per admin (`429 rate_limited`,
+refused input counts); `409 no_email` when the admin's account has none.
 
 ```ts
 type ListenPlay = {
@@ -376,25 +426,42 @@ Errors:
   `503 clerk_unavailable` on a network error, 5xx or 429 from Clerk.
 - Resend: `404 not_found`; `409 not_pending` when the row is not `invited`;
   `409 no_invitation` ("This person already has an account. Ask them to sign
-  in at /listen.") for an existing account; `409 clerk_rejected` /
+  in at /listen.") for a row bound to an account; `409 was_revoked` when the
+  email came from a link and the person was revoked before; `409
+  listener_exists` when the account is another listener; `409 clerk_rejected` /
   `503 clerk_unavailable` as above.
 - Revoke: `404 not_found`; `409 already_revoked`. The row is revoked first;
   then a pending invitation is revoked in Clerk and the `listener` role is
   removed from the Clerk user (an admin's role is never touched).
   `clerk_cleanup` is `failed` when one of those Clerk calls failed (the
   revoke still holds), `skipped` when there was nothing to clean up.
+- Re-grant: `404 not_found`; `409 not_revoked`; `409 listener_exists` when a
+  live row has the email or the Clerk user; `409 clerk_rejected` /
+  `503 clerk_unavailable`. An accepted person whose account Clerk still has is
+  `active` at once, with no email. Anyone else is `invited` again, like an
+  invite: a fresh invitation, or the existing account (the row's own one when
+  it was never accepted, else one found by email) with no invitation. The
+  row's old invite links end. The listener role is set only on an account
+  with no role.
 - `{id}` must be a positive integer, else `404 not_found`.
 
 An existing account gets the Clerk role `listener` only when it has no role.
-Inviting a revoked email again creates a new row.
+Inviting a revoked email again creates a new row; Re-grant keeps the row and
+its history. An invite link never lets a revoked person back in.
 
 Audit actions: `listener.requested` (`id`; the actor is the requester's
 email; only for a new request), `listener.request_invited` (`id`, `email`,
 plus the usual `listener.invited`), `listener.request_dismissed` (`id`,
 `email`), `listener.invited` (`id`, `email`, `existing_account`),
 `listener.resent` (`id`, `email`), `listener.revoked` (`id`, `email`,
-`clerk_cleanup`), `listener.accepted` (`id`, `email`, `clerk_user_id`; the
-actor is the listener's email). Refused listeners are logged, not audited.
+`clerk_cleanup`), `listener.regranted` (`id`, `email`), `listener.link_created`
+and `listener.link_cancelled` (`id`, `label`, `listener_id`),
+`listener.link_claimed` (`id`, `listener_id`; the actor is the claimed,
+unproven email), `settings.invite_email.updated` (`subject`),
+`settings.invite_email.reset`, `settings.invite_email.tested` (`ok`),
+`listener.accepted` (`id`, `email`, `clerk_user_id`; the
+actor is the listener's email). Link tokens and invitation URLs are never
+audited. Refused listeners are logged, not audited.
 
 ## Audio files
 
@@ -435,7 +502,8 @@ The MCP tool `admin_sync_audio` runs the same sync (actor `mcp`).
 The status route reads `track_audio` in one query. For the first ID (the
 song playing now) with no row it also asks the bucket (the cached HEAD
 lookups of `/listen/audio`), so a file uploaded since the last sync shows at
-once; `size_bytes` is then null. It never signs or returns a URL, and is not
+once; `size_bytes` is then null. After a storage error the bucket is not
+asked again for 30 s. It never signs or returns a URL, and is not
 audited. With listen along or the S3 storage off, every track is
 `available: false`. When the bucket check fails, the track is also
 `available: false` (the error is logged). The track drawer of the Tracks page
@@ -756,7 +824,9 @@ time-zone handling as the API analytics):
 `backups.settings_updated`, `backups.settings_reset` (detail: `{ field: { from, to } }` for each change),
 `listener.invited`, `listener.resent`, `listener.revoked`, `listener.accepted` (see [Listeners](#listeners)),
 `listen.audio_synced` (see [Audio files](#audio-files)), `listener.requested`, `listener.request_invited`,
-`listener.request_dismissed`.
+`listener.request_dismissed`, `listener.regranted`, `listener.link_created`, `listener.link_cancelled`,
+`listener.link_claimed`, `settings.invite_email.updated`, `settings.invite_email.reset`,
+`settings.invite_email.tested`.
 
 ## Playlists
 

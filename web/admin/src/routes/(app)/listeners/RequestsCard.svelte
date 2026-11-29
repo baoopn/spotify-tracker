@@ -8,7 +8,14 @@
 	import Skeleton from '#lib/components/Skeleton.svelte';
 	import { errorMessage } from '#lib/api.js';
 	import { countryFlag, countryName } from '#lib/country.js';
-	import { listenersKey, requestsApi, requestsQuery, type JoinRequest } from '#lib/listeners.js';
+	import {
+		listenersKey,
+		requestsApi,
+		requestsQuery,
+		toastDelivery,
+		toastInviteError,
+		type JoinRequest
+	} from '#lib/listeners.js';
 	import { toasts } from '#lib/toast.svelte.js';
 
 	/** Pending requests, from the listeners list (decides whether the card shows). */
@@ -31,14 +38,8 @@
 
 	const invite = createMutation(() => ({
 		mutationFn: (id: number) => requestsApi.invite(id),
-		onSuccess: (res) =>
-			toasts.success(
-				res.invitation_sent ? 'Invitation sent' : 'Access added',
-				res.invitation_sent
-					? `${res.data.email} gets an email with a sign-up link.`
-					: `${res.data.email} already has an account. They can sign in at /listen.`
-			),
-		onError: (err) => toasts.error('Could not invite', errorMessage(err)),
+		onSuccess: (res) => toastDelivery(res),
+		onError: (err) => toastInviteError('Could not invite', err),
 		onSettled: refresh
 	}));
 

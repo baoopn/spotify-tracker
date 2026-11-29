@@ -24,8 +24,8 @@ import (
 // publicSiteOptions configures the public page: its CSP also allows the
 // Spotify embed player used for the top playlists, and the live footer credit
 // (fetched from baoopn.com, logo served from media.baoopn.com). With listen
-// along on, / and /listen also allow Clerk (the account menu signs people in
-// on both), and /listen the audio bucket too.
+// along on, /, /sign-in and /listen also allow Clerk (the account menu, the
+// embedded sign-in), and /listen the audio bucket too.
 func publicSiteOptions(cfg config.API) staticsite.Options {
 	opts := staticsite.Options{
 		ExtraCSP: map[string]string{
@@ -49,7 +49,7 @@ func publicSiteOptions(cfg config.API) staticsite.Options {
 		if origin := cfg.Listen.Origin(); origin != "" {
 			listenPage["media-src"] = origin // audio plays on /listen only
 		}
-		opts.PageCSP = map[string]map[string]string{"listen.html": listenPage, "index.html": clerkPage()}
+		opts.PageCSP = map[string]map[string]string{"listen.html": listenPage, "index.html": clerkPage(), "sign-in.html": clerkPage()}
 	}
 	return opts
 }
@@ -66,12 +66,19 @@ func listenOptions(cfg config.API, st *store.Store, rdb *redis.Client, auth *adm
 	if st != nil && rdb != nil {
 		reqs := listenRequests(cfg, st, rdb, mail, log)
 		if cfg.Turnstile.Enabled() {
-			reqs.WithTurnstile(listenTurnstile(cfg))
+			reqs.WithTurnstile(listenTurnstile(cfg, listen.TurnstileActionRequest))
 			o.TurnstileSiteKey = strings.TrimSpace(cfg.Turnstile.SiteKey)
 		}
 		o.Requests = reqs
 	}
 	log.Info("invite request check", slog.Bool("turnstile", o.TurnstileSiteKey != ""))
+	if st != nil && rdb != nil && auth != nil {
+		links := listen.NewLinks(st, rdb, admin.NewLinkDirectory(auth), log.With(slog.String("component", "listen_links")))
+		if cfg.Turnstile.Enabled() {
+			links.WithTurnstile(listenTurnstile(cfg, listen.TurnstileActionClaim))
+		}
+		o.Links = links // left nil (not a typed nil) without Clerk
+	}
 	if recorder != nil {
 		o.ClientHash = func(ip string) string { return recorder.HashIP("listen-request", ip) }
 	}
@@ -156,14 +163,15 @@ func listenRequests(cfg config.API, st *store.Store, rdb *redis.Client, mail *no
 	return listen.NewRequests(st, rdb, mail, email, rlog)
 }
 
-// listenTurnstile verifies Turnstile tokens. Outside development the reply's
-// hostname must be the PUBLIC_URL host.
-func listenTurnstile(cfg config.API) *listen.Turnstile {
+// listenTurnstile verifies Turnstile tokens of one form (action). Outside development the reply's
+// hostname must be the PUBLIC_URL host (config validation makes sure there
+// is one).
+func listenTurnstile(cfg config.API, action string) *listen.Turnstile {
 	host := ""
 	if u, err := url.Parse(cfg.PublicURL); err == nil && !cfg.IsDevelopment() {
 		host = u.Hostname()
 	}
-	return listen.NewTurnstile(strings.TrimSpace(cfg.Turnstile.SecretKey), host)
+	return listen.NewTurnstile(strings.TrimSpace(cfg.Turnstile.SecretKey), host, action)
 }
 
 func strOr(s *string) string {
@@ -173,9 +181,9 @@ func strOr(s *string) string {
 	return *s
 }
 
-// pruneListenRequests deletes invite requests decided more than 90 days ago
-// (run daily with the analytics prune).
-func pruneListenRequests(st *store.Store, log *slog.Logger) func(context.Context) {
+// pruneListen deletes invite requests decided, and invite links ended, more
+// than 90 days ago (run daily with the analytics prune).
+func pruneListen(st *store.Store, log *slog.Logger) func(context.Context) {
 	return func(ctx context.Context) {
 		if st == nil {
 			return
@@ -184,6 +192,11 @@ func pruneListenRequests(st *store.Store, log *slog.Logger) func(context.Context
 			log.Warn("prune listen requests failed", logging.Err(err))
 		} else if n > 0 {
 			log.Info("pruned listen requests", slog.Int64("deleted", n))
+		}
+		if n, rows, err := st.PruneListenerLinks(ctx, 90*24*time.Hour); err != nil {
+			log.Warn("prune invite links failed", logging.Err(err))
+		} else if n+rows > 0 {
+			log.Info("pruned invite links", slog.Int64("deleted", n), slog.Int64("left_rows", rows))
 		}
 	}
 }

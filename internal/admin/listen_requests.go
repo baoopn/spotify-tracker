@@ -101,13 +101,14 @@ func (a *API) inviteRequest(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		a.audit(r, "listener.request_invited", map[string]any{"id": req.ID, "email": req.Email, "already_listener": true})
-		writeJSON(w, http.StatusOK, map[string]any{"data": toListenerView(existing), "invitation_sent": false, "request": req})
+		writeJSON(w, http.StatusOK, map[string]any{"data": toListenerView(existing), "invitation_sent": false,
+			"email_via": viaNone, "request": req})
 		return
 	} else if !errors.Is(err, domain.ErrNotFound) {
 		a.internal(w, r, err)
 		return
 	}
-	l, found, ok := a.invite(w, r, req.Email)
+	res, ok := a.invite(w, r, req.Email)
 	if !ok {
 		return
 	}
@@ -115,7 +116,8 @@ func (a *API) inviteRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.audit(r, "listener.request_invited", map[string]any{"id": req.ID, "email": req.Email})
-	writeJSON(w, http.StatusCreated, map[string]any{"data": toListenerView(l), "invitation_sent": !found, "request": req})
+	writeJSON(w, http.StatusCreated, map[string]any{"data": toListenerView(res.listener), "invitation_sent": res.sent(),
+		"email_via": res.via, "request": req})
 }
 
 // markInvited marks the request invited. A request decided meanwhile keeps

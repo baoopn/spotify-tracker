@@ -1,10 +1,11 @@
 <script lang="ts">
 	import { LoaderCircle, UserRoundPlus } from '@lucide/svelte';
 	import { createMutation, useQueryClient } from '@tanstack/svelte-query';
+	import { resolve } from '$app/paths';
+	import CreateLinkForm from './CreateLinkForm.svelte';
 	import CopyButton from '#lib/components/CopyButton.svelte';
-	import { ApiError, errorMessage } from '#lib/api.js';
-	import { listenersApi, listenersKey } from '#lib/listeners.js';
-	import { toasts } from '#lib/toast.svelte.js';
+	import { ApiError } from '#lib/api.js';
+	import { listenersApi, listenersKey, toastDelivery, toastInviteError } from '#lib/listeners.js';
 
 	let { listenUrl }: { listenUrl: string } = $props();
 
@@ -17,18 +18,13 @@
 		onSuccess: (res) => {
 			email = '';
 			fieldError = null;
-			toasts.success(
-				res.invitation_sent ? 'Invitation sent' : 'Access added',
-				res.invitation_sent
-					? `${res.data.email} gets an email with a sign-up link.`
-					: `${res.data.email} already has an account. They can sign in at /listen.`
-			);
+			toastDelivery(res);
 		},
 		onError: (err) => {
 			if (err instanceof ApiError && (err.status === 422 || err.status === 409)) {
 				fieldError = err.fields.email ?? err.message;
 			} else {
-				toasts.error('Could not send the invitation', errorMessage(err));
+				toastInviteError('Could not send the invitation', err);
 			}
 		},
 		onSettled: () => queryClient.invalidateQueries({ queryKey: listenersKey })
@@ -49,7 +45,10 @@
 <section class="card flex flex-col gap-4 p-6" aria-labelledby="invite-h">
 	<h2 id="invite-h" class="font-semibold text-fg">Invite someone</h2>
 	<p class="text-sm text-muted">
-		They get an email with a link to make an account. Then they can listen along at the page below.
+		They get <a
+			class="font-medium text-fg underline underline-offset-2"
+			href={resolve('settings/invite-email')}>an email</a
+		> with a link to make an account. Then they can listen along at the page below.
 	</p>
 
 	<form class="flex flex-col gap-2" onsubmit={submit} novalidate>
@@ -79,7 +78,9 @@
 		{#if fieldError}<p id="invite-email-err" class="field-error">{fieldError}</p>{/if}
 	</form>
 
-	<div>
+	<div class="border-t border-border pt-4"><CreateLinkForm /></div>
+
+	<div class="border-t border-border pt-4">
 		<p class="label">Listen page</p>
 		<div class="flex flex-wrap items-center gap-2">
 			<code

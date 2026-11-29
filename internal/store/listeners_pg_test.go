@@ -38,19 +38,19 @@ func TestPGListeners(t *testing.T) {
 		t.Errorf("by unbound id err = %v", err)
 	}
 
-	if l, err := st.SetListenerInvitation(ctx, a.ID, "inv_2"); err != nil || *l.ClerkInvitationID != "inv_2" {
+	if l, err := st.SetListenerInvitation(ctx, a.ID, "ann@example.com", "inv_2"); err != nil || *l.ClerkInvitationID != "inv_2" {
 		t.Errorf("set invitation = %+v, %v", l, err)
 	}
 
 	// Accept once; the second call reports accepted=false.
-	l, ok, err := st.AcceptListener(ctx, a.ID, "user_a")
+	l, ok, err := st.AcceptListener(ctx, a.ID, "user_a", "ann@example.com")
 	if err != nil || !ok || l.Status != store.ListenerActive || l.AcceptedAt == nil || l.LastSeenAt == nil {
 		t.Fatalf("accept = %+v %v %v", l, ok, err)
 	}
-	if _, ok, err := st.AcceptListener(ctx, a.ID, "user_a"); err != nil || ok {
+	if _, ok, err := st.AcceptListener(ctx, a.ID, "user_a", "ann@example.com"); err != nil || ok {
 		t.Errorf("second accept = %v %v", ok, err)
 	}
-	if _, err := st.SetListenerInvitation(ctx, a.ID, "inv_3"); !errors.Is(err, domain.ErrNotFound) {
+	if _, err := st.SetListenerInvitation(ctx, a.ID, "ann@example.com", "inv_3"); !errors.Is(err, domain.ErrNotFound) {
 		t.Errorf("set invitation on active err = %v", err)
 	}
 	// Bound row: another Clerk user with the same email does not match it.
@@ -79,7 +79,7 @@ func TestPGListeners(t *testing.T) {
 		t.Errorf("duplicate user err = %v", err)
 	}
 	// A row created with a user ID can be accepted by that user only.
-	if _, ok, _ := st.AcceptListener(ctx, b.ID, "user_x"); ok {
+	if _, ok, _ := st.AcceptListener(ctx, b.ID, "user_x", "bob@example.com"); ok {
 		t.Error("accepted by the wrong user")
 	}
 

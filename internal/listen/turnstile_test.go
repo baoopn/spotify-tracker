@@ -46,7 +46,7 @@ func fakeSiteverify(t *testing.T, hostname string, status int, got *[]map[string
 }
 
 func testTurnstile(srv *httptest.Server, secret, host string) *Turnstile {
-	v := NewTurnstile(secret, host)
+	v := NewTurnstile(secret, host, TurnstileActionRequest)
 	v.url = srv.URL
 	return v
 }
@@ -88,7 +88,7 @@ func TestTurnstileUnavailable(t *testing.T) {
 		}
 	}
 	// Network error; the secret and token never show in the error.
-	v := NewTurnstile(passSecret, "")
+	v := NewTurnstile(passSecret, "", TurnstileActionRequest)
 	v.url = "http://127.0.0.1:1/siteverify"
 	err := v.Verify(ctx, "secret-token", "")
 	if !errors.Is(err, ErrTurnstileUnavailable) || strings.Contains(err.Error(), passSecret) || strings.Contains(err.Error(), "secret-token") {
@@ -110,6 +110,56 @@ func TestTurnstileUnavailable(t *testing.T) {
 	}
 }
 
+// Cloudflare's error codes: only known ones are named, our own setup
+// problems are "unavailable", and a visitor who leaves is neither.
+func TestTurnstileReplies(t *testing.T) {
+	for _, c := range []struct {
+		reply string
+		want  error
+		text  string
+	}{
+		{`{"success":false,"error-codes":["timeout-or-duplicate"]}`, ErrTurnstileFailed, "timeout-or-duplicate"},
+		{`{"success":false,"error-codes":["invalid-input-secret"]}`, ErrTurnstileUnavailable, "invalid-input-secret"},
+		{`{"success":false,"error-codes":["missing-input-secret"]}`, ErrTurnstileUnavailable, "missing-input-secret"},
+		{`{"success":false,"error-codes":["internal-error","x y z"]}`, ErrTurnstileUnavailable, "internal-error"},
+		{`{"success":false,"error-codes":["tok-1 in a code"]}`, ErrTurnstileFailed, "no known error code"},
+		{`{"success":true,"hostname":"evil.example.com"}`, ErrTurnstileFailed, "hostname mismatch"},
+		{`{"success":true}`, ErrTurnstileFailed, "hostname mismatch"},
+		{`{"success":true,"hostname":"listening.example.com","action":"login"}`, ErrTurnstileFailed, "action mismatch"},
+		{`{"success":true,"hostname":"listening.example.com","action":"listen-claim"}`, ErrTurnstileFailed, "action mismatch"},
+		{`{"success":true,"hostname":"listening.example.com","action":"listen-request"}`, nil, ""},
+		{`{"success":true,"hostname":"listening.example.com","action":""}`, nil, ""},
+		{`{"success":true,"hostname":"listening.example.com"}`, nil, ""},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(c.reply)) }))
+		err := testTurnstile(srv, passSecret, "listening.example.com").Verify(context.Background(), "tok-1", "")
+		srv.Close()
+		if !errors.Is(err, c.want) {
+			t.Errorf("%s = %v", c.reply, err)
+			continue
+		}
+		if err != nil && (!strings.HasSuffix(err.Error(), ": "+c.text) || strings.Contains(err.Error(), "tok-1")) {
+			t.Errorf("%s: text %q", c.reply, err)
+		}
+	}
+}
+
+func TestTurnstileLongTokenAndCancel(t *testing.T) {
+	var got []map[string]string
+	v := testTurnstile(fakeSiteverify(t, "", http.StatusOK, &got), passSecret, "")
+	if err := v.Verify(context.Background(), strings.Repeat("a", 2049), ""); !errors.Is(err, ErrTurnstileFailed) || len(got) != 0 {
+		t.Errorf("long token = %v, asked %d", err, len(got))
+	}
+	if err := v.Verify(context.Background(), strings.Repeat("a", 2048), ""); err != nil {
+		t.Errorf("longest token = %v", err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := v.Verify(ctx, "tok", ""); !errors.Is(err, context.Canceled) || errors.Is(err, ErrTurnstileUnavailable) {
+		t.Errorf("visitor left = %v", err)
+	}
+}
+
 type fakeVerifier struct {
 	err   error
 	calls []string
@@ -120,33 +170,43 @@ func (f *fakeVerifier) Verify(_ context.Context, token, ip string) error {
 	return f.err
 }
 
-// The check runs after the rate limit and before anything is stored.
+// The check runs before anything is stored, and only verified submissions
+// use up the hourly quota.
 func TestRequestsTurnstileOrder(t *testing.T) {
 	q, db, m, _, _ := newTestRequests()
 	v := &fakeVerifier{err: ErrTurnstileFailed}
 	q.WithTurnstile(v)
 	ctx := context.Background()
 	in := RequestInput{Name: "Ann", Email: "ann@example.com", ClientHash: "h", TurnstileToken: "tok", RemoteIP: "10.0.0.9"}
-	if err := q.Submit(ctx, in); !errors.Is(err, ErrTurnstileFailed) {
-		t.Fatalf("err = %v", err)
+	for _, e := range []error{ErrTurnstileFailed, ErrTurnstileUnavailable, ErrTurnstileFailed, ErrTurnstileUnavailable} {
+		v.err = e
+		if err := q.Submit(ctx, in); !errors.Is(err, e) {
+			t.Fatalf("err = %v", err)
+		}
 	}
-	if len(db.pending) != 0 || len(m.sent) != 0 || len(v.calls) != 1 || v.calls[0] != "tok@10.0.0.9" {
+	if len(db.pending) != 0 || len(m.sent) != 0 || v.calls[0] != "tok@10.0.0.9" {
 		t.Errorf("stored %v, sent %d, calls %v", db.pending, len(m.sent), v.calls)
 	}
 	v.err = nil
-	if err := q.Submit(ctx, in); err != nil || len(db.pending) != 1 {
-		t.Errorf("pass = %v, stored %d", err, len(db.pending))
-	}
-	// Rate limited first: Cloudflare is not asked.
-	calls := len(v.calls)
-	for range RequestsPerHour {
-		_ = q.Submit(ctx, in)
+	for i := range RequestsPerHour {
+		if err := q.Submit(ctx, in); err != nil || len(db.pending) != 1 {
+			t.Errorf("pass %d = %v, stored %d", i, err, len(db.pending))
+		}
 	}
 	var limited ErrRateLimited
 	if err := q.Submit(ctx, in); !errors.As(err, &limited) {
-		t.Fatalf("limit = %v", err)
+		t.Fatalf("quota = %v", err)
 	}
-	if len(v.calls) != calls+RequestsPerHour-2 {
-		t.Errorf("verifier called %d times past the limit", len(v.calls)-calls)
+	// Past ChecksPerHour attempts Cloudflare is not asked.
+	for range ChecksPerHour {
+		_ = q.Submit(ctx, in)
+	}
+	if err := q.Submit(ctx, in); !errors.As(err, &limited) || len(v.calls) != ChecksPerHour {
+		t.Errorf("attempts = %v, verifier called %d times", err, len(v.calls))
+	}
+	// Another client is not limited.
+	in.ClientHash = "other"
+	if err := q.Submit(ctx, in); err != nil {
+		t.Errorf("other = %v", err)
 	}
 }

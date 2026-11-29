@@ -236,7 +236,10 @@ func (a *Authenticator) lookup(ctx context.Context, id, claimRole string) (User,
 	}
 	fetch := a.fetchUser
 	if fetch == nil {
-		fetch = user.Get
+		fetch = func(ctx context.Context, id string) (*clerk.User, error) {
+			u, err := user.Get(ctx, id)
+			return u, cleanErr(err)
+		}
 	}
 	cu, err := fetch(ctx, id)
 	if err != nil {

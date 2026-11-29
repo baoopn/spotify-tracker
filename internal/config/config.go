@@ -470,6 +470,11 @@ func (a *API) validate() error {
 	if err := a.Listen.validate(a.IsDevelopment(), a.Admin.AdminRole); err != nil {
 		return err
 	}
+	if a.Listen.Enabled {
+		if err := a.Turnstile.validate(a.IsDevelopment(), a.PublicURL); err != nil {
+			return err
+		}
+	}
 	// An empty BRAND_API_URL disables the brand API, so the default applies
 	// only when the variable is not set at all.
 	if _, set := os.LookupEnv("BRAND_API_URL"); !set {

@@ -105,12 +105,16 @@ type API struct {
 	invalidate       func(context.Context)
 	listeners        listenerAdminStore
 	clerkInv         listenerClerk
+	links            linkAdminStore
+	mailer           inviteMailer
+	inviteEmails     inviteEmailStore
 	liveLookup       liveStore
 	audioStore       audioAdminStore
 	audioStatusStore audioStatusStore
 	requests         requestAdminStore
 	storage          storageStore
 	storageMemo      storageMemo
+	audioBackoff     audioBackoff
 	now              func() time.Time
 
 	// live is the Spotify player built on first use (see playerClient).
@@ -288,7 +292,6 @@ func (a *API) overview(w http.ResponseWriter, r *http.Request) {
 		"version":        a.Version,
 		"up_next":        a.upNext(ctx),
 		"listen_storage": a.listenStorage(ctx),
-		"listen_audio":   a.overviewAudio(ctx, nowPlaying),
 	})
 }
 

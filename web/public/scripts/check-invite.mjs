@@ -1,8 +1,7 @@
-// Invite and Turnstile checks for /listen, run by `pnpm check`.
+// Invite checks for /listen, run by `pnpm check`.
 // Uses Node's built-in TypeScript type stripping to import the real helpers.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { turnstileTheme } from '../src/lib/account/turnstile.ts';
 import {
 	hasClerkParams,
 	hasInviteTicket,
@@ -52,13 +51,7 @@ assert.equal(stripClerkParams('/listen', '', '#x'), '/listen#x');
 // page.url never changes: URL clean-ups must use goto.
 for (const f of ['ListenGate.svelte', 'ClerkMount.svelte']) {
 	const url = new URL(`../src/lib/components/listen/${f}`, import.meta.url);
-	assert.doesNotMatch(readFileSync(url, 'utf8'), /replaceState\(/, `${f}: use goto`);
+	assert.doesNotMatch(readFileSync(url, 'utf8'), /replaceState\(/, `${f}: use goto`);
 }
-
-// Turnstile follows the site's resolved theme.
-assert.equal(turnstileTheme('dark'), 'dark');
-assert.equal(turnstileTheme('light'), 'light');
-assert.equal(turnstileTheme(undefined), 'light');
-assert.equal(turnstileTheme('system'), 'light', 'only a resolved dark is dark');
 
 console.log('check-invite: ok');

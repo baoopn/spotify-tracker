@@ -214,6 +214,16 @@ class ListenAuth {
 			: null;
 	}
 
+	/** Read the config again (a tab opened before a setting changed). */
+	async reloadConfig(): Promise<void> {
+		this.#configPromise = null;
+		try {
+			await this.#config();
+		} catch {
+			// the old config stays
+		}
+	}
+
 	/** Retry after a boot or check error. */
 	retry(): Promise<void> {
 		// A failed sign-out left Clerk without its user: only a reload gets it back.

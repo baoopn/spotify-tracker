@@ -331,7 +331,8 @@ type Upcoming struct {
 }
 
 // UpNext is the private "up next" list: the next tracks of the user's
-// Spotify queue, kept in Redis for the admin overview only.
+// Spotify queue, kept in Redis for the admin overview. Listeners may get one
+// track ID of it, the first, shortly before it plays (GET /listen/audio/next).
 type UpNext struct {
 	FetchedAt  time.Time    `json:"fetched_at"`
 	ForTrackID string       `json:"for_track_id"`

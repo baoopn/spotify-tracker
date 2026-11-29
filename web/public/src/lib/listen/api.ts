@@ -4,6 +4,7 @@
 import { ApiError } from '../api';
 import type {
 	ListenAudio,
+	ListenAudioNext,
 	ListenConfig,
 	ListenHistoryPage,
 	ListenLinkClaimInput,
@@ -17,6 +18,7 @@ export const LISTEN_API = {
 	config: '/api/v1/listen/config',
 	me: '/api/v1/listen/me',
 	audio: '/api/v1/listen/audio',
+	audioNext: '/api/v1/listen/audio/next',
 	progress: '/api/v1/listen/progress',
 	presence: '/api/v1/listen/presence',
 	history: '/api/v1/listen/history',
@@ -110,6 +112,14 @@ export function fetchListenAudio(
 	signal: AbortSignal = AbortSignal.timeout(AUDIO_TIMEOUT_MS)
 ): Promise<ListenAudio> {
 	return getData<ListenAudio>(LISTEN_API.audio, token, signal);
+}
+
+/** The song after the current one, near its end (joined listeners only). */
+export function fetchListenAudioNext(
+	token: string | null,
+	signal: AbortSignal = AbortSignal.timeout(AUDIO_TIMEOUT_MS)
+): Promise<ListenAudioNext> {
+	return getData<ListenAudioNext>(LISTEN_API.audioNext, token, signal);
 }
 
 /** Report played audio time (a delta, 1..20000 ms). `keepalive` survives page hide. */

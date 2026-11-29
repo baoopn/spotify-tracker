@@ -13,6 +13,7 @@ import (
 	"github.com/baoopn/spotify-tracker/internal/alerts"
 	"github.com/baoopn/spotify-tracker/internal/analytics"
 	"github.com/baoopn/spotify-tracker/internal/config"
+	"github.com/baoopn/spotify-tracker/internal/domain"
 	"github.com/baoopn/spotify-tracker/internal/httpapi"
 	"github.com/baoopn/spotify-tracker/internal/listen"
 	"github.com/baoopn/spotify-tracker/internal/logging"
@@ -102,6 +103,9 @@ func listenOptions(cfg config.API, st *store.Store, rdb *redis.Client, auth *adm
 	}
 	if loc := listen.NewLocator(cfg.Listen, rdb, db, log.With(slog.String("component", "listen"))); loc != nil {
 		o.Audio = loc
+	}
+	if rdb != nil {
+		o.UpNext = func(ctx context.Context) *domain.UpNext { return admin.ReadUpNext(ctx, rdb) }
 	}
 	log.Info("listen along enabled", slog.Bool("audio_configured", cfg.Listen.Configured()),
 		slog.String("extensions", strings.Join(cfg.Listen.AudioExtensions, ",")),

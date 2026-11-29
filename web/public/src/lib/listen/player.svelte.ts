@@ -1,24 +1,19 @@
-// The listen-along player: one persistent <audio> that follows Bao's Spotify
-// playback (rules: sync.ts, drift.ts). Listeners only join, stop, mute and set the volume.
+// The listen-along player: two <audio> elements that take turns following Bao's
+// Spotify playback (rules: sync.ts, drift.ts, next.ts). Only the active one is
+// heard and wired (deck.ts); the other gets the next song ready (handover.ts).
+// Listeners only join, stop, mute and set the volume.
 
 import { untrack } from 'svelte';
-import { ApiError } from '../api';
 import { live } from '../live.svelte';
 import type { NowPlaying } from '../types';
-import { listenAuth } from './auth.svelte';
-import { fetchListenAudio, postListenProgress } from './api';
-import { DriftController } from './drift';
-import { ProgressTracker } from './progress';
+import { AccessWatch } from './access';
+import { mono } from './clock.ts';
+import { Deck } from './deck';
+import { Handover } from './handover';
 import { presenceTrackId } from './presence';
 import {
-	ACCESS_CHECK_MS,
 	CHECK_MS,
 	DRIFT_MS,
-	TRACK_MISMATCH_RETRIES,
-	TRACK_MISMATCH_RETRY_MS,
-	UNAVAILABLE_RETRY_MS,
-	accessEnd,
-	askAfter,
 	askDue,
 	askIn,
 	audioNote,
@@ -28,21 +23,15 @@ import {
 	nextStatus,
 	type Ask,
 	type ListenStatus,
-	parseVolume,
 	seekTarget,
 	shouldRefreshUrl,
 	songLeftMs,
 	syncAction
 } from './sync.ts';
-import {
-	applyVolume,
-	MUTED_KEY,
-	VOLUME_KEY,
-	readStored,
-	setMediaMetadata,
-	setupMediaSession,
-	store
-} from './media';
+import { setMediaMetadata, setupMediaSession } from './media';
+import { requestAudio } from './request';
+import { Sound } from './sound.svelte';
+import type { NextSong } from './standby';
 
 export type { ListenStatus } from './sync.ts';
 
@@ -53,15 +42,11 @@ class ListenPlayer {
 	joined = $state(false);
 	status = $state<ListenStatus>('waiting');
 	note = $state<string | null>(null);
-	volume = $state(parseVolume(null));
-	muted = $state(false);
-	/** False where the browser ignores audio.volume (iOS): hide the slider. */
-	volumeSupported = $state(true);
 	/** A source with metadata is loaded: Join can play inside the click (iOS). */
 	ready = $state(false);
 	stopped = $state(false); // after Stop streaming: Join starts live again
+	readonly sound = new Sound();
 
-	#audio: HTMLAudioElement | null = null;
 	#np: NowPlaying | null = null;
 	#enabled = false;
 	#accessEnded = false;
@@ -74,64 +59,75 @@ class ListenPlayer {
 	#fetchingGen: number | null = null;
 	/** The pending request for this song, if any (made by the tick). */
 	#ask: Ask | null = null;
-	#lastSeek = 0;
 	#errors = 0;
-	/** Pause events we caused ourselves (not the OS or a headset button). */
-	#quietPauses = 0;
 	#loop: ReturnType<typeof setInterval> | null = null;
-	#accessLoop: ReturnType<typeof setInterval> | null = null;
-	#progress = new ProgressTracker((track_id, heard_ms, keepalive) =>
-		listenAuth.withToken(keepalive, (t) => postListenProgress(t, { track_id, heard_ms }, keepalive))
+	#access = new AccessWatch(
+		(off) => this.#endAccess(off),
+		() => this.#reset()
 	);
-	#drift = new DriftController();
+	#deck: Deck = new Deck({
+		metadata: () => this.#onMetadata(),
+		playing: () => {
+			this.#handover.proven();
+			this.#tick();
+		},
+		time: () => {
+			if (this.#handover.predicting) this.#tick(); // also when timers are throttled
+		},
+		paused: () => {
+			// Paused by the OS, a headset or the lock screen while Bao plays: leave.
+			if (this.joined && this.#np?.is_playing) this.#leave();
+		},
+		ended: () => {
+			if (this.joined && !this.#handover.predicting) this.status = 'ended';
+			this.#tick();
+		},
+		error: () => this.#onError(),
+		counting: () =>
+			this.joined && !this.#handover.predicting && this.status === 'in-sync'
+				? presenceTrackId(this.#trackId)
+				: null,
+		follow: () =>
+			this.joined && !this.#handover.predicting && this.#np?.is_playing ? this.#target() : null
+	});
+	#handover: Handover = new Handover(this.#deck, {
+		np: () => this.#np,
+		trackId: () => this.#trackId ?? null,
+		target: () => this.#target(),
+		setStatus: (status) => (this.status = status),
+		swapped: () => (this.ready = this.#deck.ready),
+		expire: () => this.#gen++,
+		own: (song) => this.#own(song),
+		changeTrack: (id) => this.#changeTrack(id),
+		play: () => this.#play(),
+		tick: () => this.#tick(),
+		error: () => this.#onError(),
+		endAccess: (off) => this.#endAccess(off)
+	});
 
 	/** The <audio> attachment, untracked: reading volume or mute must not re-run it. */
 	attach = (el: HTMLAudioElement) => untrack(() => this.#attach(el));
 
 	#attach(el: HTMLAudioElement): () => void {
-		this.#audio = el;
-		this.volume = parseVolume(readStored(VOLUME_KEY));
-		this.muted = readStored(MUTED_KEY) === '1';
-		this.volumeSupported = applyVolume(el, this.volume, this.muted);
-
-		const on = <K extends keyof HTMLMediaElementEventMap>(type: K, fn: () => void) => {
-			el.addEventListener(type, fn);
-			return () => el.removeEventListener(type, fn);
-		};
-		const offs = [
-			on('loadedmetadata', () => this.#onMetadata()),
-			on('playing', () => this.#tick()),
-			on('pause', () => this.#onPause()),
-			on('ended', () => {
-				if (this.joined) this.status = 'ended';
-			}),
-			on('error', () => this.#onError()),
-			// History: only time heard while joined and in sync counts.
-			this.#progress.attach(el, () =>
-				this.joined && this.status === 'in-sync' ? presenceTrackId(this.#trackId) : null
-			),
-			// Small gaps: a gentle playbackRate nudge; big ones still seek.
-			this.#drift.attach(
-				el,
-				() => (this.joined && this.#np?.is_playing ? this.#target() : null),
-				() => (this.#lastSeek = Date.now())
-			)
-		];
+		const spare = document.createElement('audio');
+		const detachSound = this.sound.attach([el, spare]);
+		const detachHandover = this.#handover.attach(el, spare);
 		this.#loop = setInterval(() => this.#tick(), CHECK_MS);
 		setupMediaSession(
 			() => this.join(),
 			() => {
-				this.joined = false;
-				this.#stopAccessChecks();
-				this.#pauseQuietly(el);
+				this.#leave();
+				this.#deck.pause();
 			},
 			() => this.stop()
 		);
 
 		return () => {
-			for (const off of offs) off();
+			this.#deck.unwire();
 			this.#stopAll();
-			this.#audio = null;
+			this.#deck.release();
+			detachHandover();
+			detachSound();
 		};
 	}
 
@@ -145,61 +141,51 @@ class ListenPlayer {
 		}
 		this.#enabled = true;
 		if (this.#accessEnded) return;
+		this.#deck.notePause();
 		const id = np?.track?.id ?? null;
-		if (id !== this.#trackId) this.#changeTrack(id);
+		// While predicting, the tick compares the song instead.
+		if (id !== this.#trackId && !this.#handover.predicting) {
+			if (!this.joined || !this.#handover.adopt(id)) this.#changeTrack(id);
+		}
 		this.#tick();
 	}
 
 	/** The Join button: must call play() synchronously in the click (autoplay rules). */
 	join(): void {
-		const el = this.#audio;
+		const { el } = this.#deck;
 		// Only with a loaded source, so play() runs inside the click (iOS).
-		if (!el || this.#accessEnded || !this.ready || !el.src) return;
+		if (!el || this.#accessEnded || !this.ready || !el.src || this.#handover.predicting) return;
 		this.joined = true;
 		this.stopped = false;
 		el.preload = 'auto';
-		this.#startAccessChecks();
+		this.#access.start();
 		const at = joinSeekMs(this.#target(), el.duration * 1000);
-		if (at != null && el.readyState >= HTMLMediaElement.HAVE_METADATA) {
-			el.currentTime = at / 1000;
-			this.#lastSeek = Date.now();
-		}
+		if (at != null && this.#deck.ready) this.#deck.seek(at);
 		// Play in the gesture (unlocks iOS); the next tick pauses again if Bao is paused.
-		el.play().then(
+		const gen = this.#gen;
+		this.#deck.play().then(
 			() => this.#tick(),
-			(err) => this.#onPlayRejected(err)
+			(err) => this.#onPlayRejected(el, gen, err)
 		);
+		this.#handover.unlock();
 	}
 
 	/** Stop streaming (not a pause): drop the audio, reload only its metadata for Join. */
 	stop(): void {
-		const el = this.#audio;
-		if (!el || !this.joined) return;
+		if (!this.#deck.el || !this.joined) return;
 		this.joined = false;
 		this.stopped = true;
-		this.#stopAccessChecks();
-		el.preload = 'metadata';
+		this.#access.stop();
+		this.#handover.drop();
+		this.#deck.el.preload = 'metadata';
 		this.#changeTrack(this.#trackId ?? null);
-	}
-
-	setVolume(v: number): void {
-		this.volume = Math.min(1, Math.max(0, v));
-		if (this.#audio) this.#audio.volume = this.volume;
-		store(VOLUME_KEY, String(this.volume));
-		if (this.muted && this.volume > 0) this.toggleMute();
-	}
-
-	toggleMute(): void {
-		this.muted = !this.muted;
-		if (this.#audio) this.#audio.muted = this.muted;
-		store(MUTED_KEY, this.muted ? '1' : '0');
 	}
 
 	// ---------- track and audio URL ----------
 
 	#target(): number | null {
 		const np = this.#np;
-		return this.#drift.target(np, live.serverNow(), np?.track?.duration_ms ?? 0);
+		return this.#deck.drift.target(np, live.serverNow(), np?.track?.duration_ms ?? 0);
 	}
 
 	#changeTrack(id: string | null): void {
@@ -219,103 +205,79 @@ class ListenPlayer {
 		void this.#loadAudio(this.#gen, 0, false);
 	}
 
+	/** A snapshot named the loaded song: it is the current one now. */
+	#own(song: NextSong): void {
+		this.#gen++;
+		this.#trackId = song.trackId;
+		this.#expiresAt = song.expiresAt;
+		this.#errors = 0;
+		this.#ask = null;
+		this.status = 'loading';
+		this.note = null;
+		setMediaMetadata(this.#np?.track);
+	}
+
 	/**
 	 * GET /listen/audio for the current track; `andPlay` resumes after a URL refresh.
 	 * A repeat changes nothing on the page until its answer.
 	 */
 	async #loadAudio(gen: number, attempt: number, andPlay: boolean): Promise<void> {
-		const el = this.#audio;
+		const { el } = this.#deck;
 		if (!el || gen !== this.#gen || this.#fetchingGen === gen) return;
 		this.#fetchingGen = gen;
 		this.#ask = null;
-		let res;
-		try {
-			res = await fetchListenAudio(await listenAuth.getToken());
-		} catch (err) {
-			if (this.#fetchingGen === gen) this.#fetchingGen = null;
-			if (gen !== this.#gen) return;
-			await this.#onAudioError(err, gen, attempt, andPlay);
-			return;
-		}
+		const res = await requestAudio({
+			trackId: this.#trackId,
+			attempt,
+			canPlay: (type) => el.canPlayType(type) !== '',
+			shown: () => ({ status: this.status, note: this.note }),
+			stale: () => gen !== this.#gen
+		});
 		if (this.#fetchingGen === gen) this.#fetchingGen = null;
-		if (gen !== this.#gen || this.#accessEnded) return;
-
-		if (res.track_id !== this.#trackId) {
-			// The server still answers for the previous song: ask again shortly.
-			if (attempt < TRACK_MISMATCH_RETRIES && !hasNoAudio(this.status)) {
-				this.#ask = askIn(TRACK_MISMATCH_RETRY_MS, attempt + 1);
-				return;
-			}
-			if (!hasNoAudio(this.status)) this.note = audioNote(res.reason ?? 'unavailable');
-			this.status = 'no-audio';
-			this.#ask = askIn(UNAVAILABLE_RETRY_MS);
+		if (!res || gen !== this.#gen || this.#accessEnded) return;
+		if (res === 'forbidden' || res === 'disabled') {
+			this.#endAccess(res === 'disabled');
 			return;
 		}
-		if (!res.url) {
-			this.status = 'no-audio';
-			this.note = audioNote(res.reason);
-			this.#ask = askAfter(res.reason);
-			return;
-		}
-		if (res.content_type && el.canPlayType(res.content_type) === '') {
-			this.status = 'cant-play';
-			this.note = "This browser can't play this audio";
-			return;
-		}
-		const exp = res.expires_at ? Date.parse(res.expires_at) : NaN;
-		this.#expiresAt = Number.isFinite(exp) ? exp : null;
-		this.note = null;
-		this.status = 'loading';
-		this.#pauseQuietly(el);
+		this.status = res.status;
+		this.note = res.note;
+		this.#ask = res.ask;
+		if (!res.url) return;
+		this.#expiresAt = res.expiresAt;
 		this.ready = false;
-		el.src = res.url;
-		el.load();
-		// load() drops queued media events, our pause event included.
-		this.#quietPauses = 0;
-		if (andPlay && this.joined) this.#play(el);
-	}
-
-	async #onAudioError(err: unknown, gen: number, attempt: number, andPlay: boolean) {
-		const end = err instanceof ApiError ? accessEnd(err) : null;
-		if (end) {
-			this.#endAccess(end === 'disabled');
-			return;
-		}
-		this.#ask = askIn(UNAVAILABLE_RETRY_MS);
-		if (err instanceof ApiError && err.status === 401) {
-			const access = await listenAuth.check();
-			if (gen !== this.#gen) return;
-			if (access === 'forbidden' || access === 'disabled') {
-				this.#endAccess(access === 'disabled');
-				return;
-			}
-			if (access === 'signed-out') return;
-			if (access === 'ok' && attempt < 1) {
-				void this.#loadAudio(gen, attempt + 1, andPlay);
-				return;
-			}
-			// still refused, or the check failed: try again later
-		}
-		this.status = 'no-audio';
-		this.note = audioNote('unavailable');
+		this.#deck.load(res.url);
+		if (andPlay && this.joined) this.#play();
 	}
 
 	#tick(): void {
-		const el = this.#audio;
-		if (!el || !this.#enabled || this.#accessEnded) return;
+		if (!this.#enabled || this.#accessEnded) return;
+		this.#deck.notePause();
+		if (!this.#handover.settled()) return;
+		const { el } = this.#deck;
+		if (!el) return;
 		const np = this.#np;
 		const target = this.#target();
 		const ownerPlaying = !!np?.is_playing && target != null;
+		const leftMs = songLeftMs(target, np?.track?.duration_ms ?? 0);
 		const ask = this.#ask;
 		const due = askDue(ask, {
 			nowMs: Date.now(),
-			leftMs: songLeftMs(target, np?.track?.duration_ms ?? 0),
+			leftMs,
 			joined: this.joined,
 			hidden: document.hidden,
 			ownerPlaying
 		});
 		if (due) void this.#loadAudio(this.#gen, ask.attempt, false);
-		const hasSource = !!el.src;
+		const started = this.#handover.look({
+			trackId: this.#trackId ?? null,
+			joined: this.joined,
+			ownerPlaying,
+			leftMs: ownerPlaying ? leftMs : null,
+			fetchedAtMs: Date.parse(np?.fetched_at ?? ''),
+			activeOk: this.status === 'in-sync' || this.status === 'ended'
+		});
+		if (started) return;
+		const { hasSource } = this.#deck;
 		// The file ran out: wait for the next song, unless Bao went back.
 		if (el.ended && (target == null || target >= el.duration * 1000 - DRIFT_MS)) {
 			if (this.joined) this.status = 'ended';
@@ -325,19 +287,19 @@ class ListenPlayer {
 			joined: this.joined && hasSource,
 			ownerPlaying,
 			audioPaused: el.paused,
-			audioReady: hasSource && el.readyState >= HTMLMediaElement.HAVE_METADATA,
+			audioReady: this.#deck.ready,
 			audioMs: el.currentTime * 1000,
 			targetMs: target,
 			audioDurationMs: el.duration * 1000,
-			msSinceSeek: Date.now() - this.#lastSeek
+			msSinceSeek: mono() - this.#deck.lastSeek
 		});
 
 		switch (action.kind) {
 			case 'pause':
-				this.#pauseQuietly(el);
+				this.#deck.pause();
 				break;
 			case 'ended':
-				this.#pauseQuietly(el);
+				this.#deck.pause();
 				this.status = 'ended';
 				return;
 			case 'play':
@@ -346,13 +308,11 @@ class ListenPlayer {
 					if (!this.#ask && !hasNoAudio(this.status)) void this.#loadAudio(this.#gen, 0, true);
 					return;
 				}
-				el.currentTime = action.toMs / 1000;
-				this.#lastSeek = Date.now();
-				this.#play(el);
+				this.#deck.seek(action.toMs);
+				this.#play();
 				break;
 			case 'seek':
-				el.currentTime = action.toMs / 1000;
-				this.#lastSeek = Date.now();
+				this.#deck.seek(action.toMs);
 				break;
 		}
 		this.#updateStatus(el, ownerPlaying, target);
@@ -365,7 +325,7 @@ class ListenPlayer {
 			targetMs: target,
 			ownerPlaying,
 			joined: this.joined,
-			hasSource: !!el.src,
+			hasSource: this.#deck.hasSource,
 			paused: el.paused,
 			readyState: el.readyState,
 			driftMs: target == null ? 0 : Math.abs(el.currentTime * 1000 - target)
@@ -374,52 +334,32 @@ class ListenPlayer {
 		this.status = next;
 	}
 
-	#play(el: HTMLAudioElement): void {
-		el.play().catch((err) => this.#onPlayRejected(err));
+	#play(): void {
+		const { el } = this.#deck;
+		const gen = this.#gen;
+		this.#deck.play().catch((err) => this.#onPlayRejected(el, gen, err));
 	}
 
-	#onPlayRejected(err: unknown): void {
-		if (err instanceof DOMException && err.name === 'NotAllowedError') {
-			this.joined = false;
-			this.#stopAccessChecks();
-		}
+	#onPlayRejected(el: HTMLAudioElement | null, gen: number, err: unknown): void {
+		if (el !== this.#deck.el || gen !== this.#gen) return;
+		const name = err instanceof DOMException ? err.name : '';
 		// AbortError: a new source replaced this one; the next tick retries.
-	}
-
-	#pauseQuietly(el: HTMLAudioElement): void {
-		if (el.paused) return;
-		this.#quietPauses++;
-		el.pause();
-	}
-
-	#onPause(): void {
-		const el = this.#audio;
-		if (this.#quietPauses > 0) {
-			this.#quietPauses--;
-			return;
-		}
-		if (!el || el.ended) return;
-		// Paused by the OS, a headset or the lock screen while Bao plays: leave.
-		if (this.joined && this.#np?.is_playing) {
-			this.joined = false;
-			this.#stopAccessChecks();
-		}
+		if (name === 'AbortError') return;
+		const refused = name === 'NotAllowedError';
+		if (!this.#handover.failed(refused) && refused) this.#leave();
 	}
 
 	#onMetadata(): void {
-		const el = this.#audio;
-		this.ready = !!el?.getAttribute('src');
+		const { el } = this.#deck;
+		this.ready = this.#deck.hasSource;
 		const target = this.#target();
-		if (el && target != null) {
-			el.currentTime = seekTarget(target, el.duration * 1000) / 1000;
-			this.#lastSeek = Date.now();
-		}
+		if (el && target != null) this.#deck.seek(seekTarget(target, el.duration * 1000));
 		this.#tick();
 	}
 
 	#onError(): void {
-		const el = this.#audio;
-		if (!el?.getAttribute('src') || !this.#trackId) return;
+		if (!this.#deck.hasSource || !this.#trackId) return;
+		if (this.#handover.failed(false)) return;
 		this.ready = false;
 		this.#errors++;
 		if (this.#errors > ERROR_RETRIES) {
@@ -433,18 +373,12 @@ class ListenPlayer {
 
 	// ---------- access ----------
 
-	#startAccessChecks(): void {
-		if (this.#accessLoop) return;
-		this.#accessLoop = setInterval(async () => {
-			const res = await listenAuth.check();
-			if (res === 'forbidden' || res === 'disabled') this.#endAccess(res === 'disabled');
-			else if (res === 'signed-out') this.#reset();
-		}, ACCESS_CHECK_MS);
-	}
-
-	#stopAccessChecks(): void {
-		if (this.#accessLoop) clearInterval(this.#accessLoop);
-		this.#accessLoop = null;
+	/** No longer joined; Join is offered again. */
+	#leave(): void {
+		this.joined = false;
+		this.#access.stop();
+		if (this.#handover.predicting) this.#changeTrack(this.#trackId ?? null);
+		else this.#handover.drop();
 	}
 
 	/** Stop for good on this page: access revoked, or (`off`) listen along switched off. */
@@ -452,7 +386,7 @@ class ListenPlayer {
 		this.#accessEnded = true;
 		this.joined = false;
 		this.#gen++;
-		this.#stopAccessChecks();
+		this.#access.stop();
 		this.#ask = null;
 		this.#clearSource();
 		this.status = off ? 'off' : 'access-ended';
@@ -462,16 +396,11 @@ class ListenPlayer {
 	// ---------- housekeeping ----------
 
 	#clearSource(): void {
-		const el = this.#audio;
+		this.#handover.drop();
 		this.#expiresAt = null;
 		this.ready = false;
-		this.#progress.flush();
-		if (!el) return;
-		this.#pauseQuietly(el);
-		if (el.getAttribute('src') == null) return;
-		el.removeAttribute('src');
-		el.load();
-		this.#quietPauses = 0;
+		this.#deck.flush();
+		this.#deck.empty();
 	}
 
 	/** Signed out or left the page: back to the start. */
@@ -481,7 +410,7 @@ class ListenPlayer {
 		this.#gen++;
 		this.#trackId = undefined;
 		this.#accessEnded = false;
-		this.#stopAccessChecks();
+		this.#access.stop();
 		this.#ask = null;
 		this.#clearSource();
 		this.status = 'waiting';

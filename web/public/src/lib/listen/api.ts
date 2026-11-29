@@ -25,6 +25,8 @@ export const LISTEN_API = {
 } as const;
 
 export const HISTORY_LIMIT = 50;
+/** A hung audio request fails after this, so the player can ask again. */
+const AUDIO_TIMEOUT_MS = 15_000;
 
 type ErrorBody = { error?: { code?: string; message?: string; fields?: Record<string, string> } };
 
@@ -103,7 +105,10 @@ export function fetchListenMe(token: string | null, signal?: AbortSignal): Promi
 	return getData<ListenMe>(LISTEN_API.me, token, signal);
 }
 
-export function fetchListenAudio(token: string | null, signal?: AbortSignal): Promise<ListenAudio> {
+export function fetchListenAudio(
+	token: string | null,
+	signal: AbortSignal = AbortSignal.timeout(AUDIO_TIMEOUT_MS)
+): Promise<ListenAudio> {
 	return getData<ListenAudio>(LISTEN_API.audio, token, signal);
 }
 

@@ -139,7 +139,7 @@ func TestLocateMissing(t *testing.T) {
 	if err != nil || got != nil {
 		t.Fatalf("locate = %+v, %v", got, err)
 	}
-	if string(cache.m["spotify-tracker:listen:audio:"+trackA]) != `{}` || cache.ttls["spotify-tracker:listen:audio:"+trackA] != 5*time.Minute {
+	if string(cache.m["spotify-tracker:listen:audio:"+trackA]) != `{}` || cache.ttls["spotify-tracker:listen:audio:"+trackA] != time.Minute {
 		t.Errorf("missing not cached: %q", cache.m)
 	}
 	if strings.Contains(logs.String(), "WARN") {
@@ -147,6 +147,18 @@ func TestLocateMissing(t *testing.T) {
 	}
 	if got, _ := l.Locate(context.Background(), trackA, 0); got != nil || stub.hits.Load() != 3 {
 		t.Errorf("cached missing hit storage again: %d", stub.hits.Load())
+	}
+	// Uploaded later: found once the cached answer has expired.
+	key := "/music/audio/" + trackA + ".m4a"
+	stub.mu.Lock()
+	stub.status = map[string]int{key: 200}
+	stub.mu.Unlock()
+	if got, _ := l.Locate(context.Background(), trackA, 0); got != nil {
+		t.Errorf("cached missing ignored: %+v", got)
+	}
+	delete(cache.m, "spotify-tracker:listen:audio:"+trackA)
+	if got, err := l.Locate(context.Background(), trackA, 0); err != nil || got == nil || !strings.Contains(got.URL, key+"?") {
+		t.Errorf("uploaded file = %+v %v", got, err)
 	}
 }
 

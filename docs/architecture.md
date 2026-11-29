@@ -784,8 +784,10 @@ on invited accounts as a hint only: it never grants admin access, and
 `LISTEN_AUDIO_EXTENSIONS` (default `mp3,m4a,flac,ogg,opus`). The API sends a
 presigned `HEAD` request per extension (2 s each, 6 s in all, one lookup for
 all callers) and caches the answer in Redis: the found extension for an hour,
-"no file" for five minutes. Errors are not cached. The API signs requests
-itself (AWS Signature Version 4, query parameters), so the browser fetches the
+"no file" for a minute (a song without a file costs at most one request per
+extension and minute, for all listeners and the admin together). Errors are not
+cached. The API signs requests itself (AWS Signature Version 4, query
+parameters), so the browser fetches the
 file straight from the bucket. A URL is for the current track only and lives
 for `LISTEN_AUDIO_URL_TTL` (default 10 minutes) or until the song ends plus a
 minute, whichever is longer, at most an hour. Upload the files yourself; the
@@ -849,7 +851,8 @@ so the MCP server cannot reach them):
 - `GET /api/v1/listen/me`: the signed-in listener `{ email, name, image_url, admin }`.
 - `GET /api/v1/listen/audio`: `{ track_id, url, expires_at, content_type, reason }`.
   `reason` is `null` when there is a URL, else `idle` (nothing playing, same
-  rules as the public lyrics), `not_found` (no file), `storage_unconfigured`
+  rules as the public lyrics), `not_found` (no file; ask again in 60 s, it may be
+  uploaded while the song plays), `storage_unconfigured`
   or `unavailable` (the bucket did not answer; ask again in 30 s). A paused
   track still gets a URL.
 - `POST /api/v1/listen/progress`: `{ track_id, heard_ms }`, the audio time
@@ -875,14 +878,29 @@ keeps it in step with the snapshot from the public SSE stream:
   seeks to the estimated position plus 0.3 s, at most once every 3 s.
 - On a track change it stops the old file and asks for the new URL. If the
   answer names a different track (the snapshot moved first), it asks again
-  after 1.5 s, up to three times.
+  after about 2 s, up to three times.
 - It asks for a fresh URL before playing again when the old one ends within
   a minute. On an audio error it asks again, up to three times per track.
+- When the song has no file it asks again every 60 s (every 5 minutes while
+  Bao is paused, and at once when he resumes), so a file uploaded while the
+  song plays starts in the same song, at Bao's position (up to about two
+  minutes after the upload, longer in a hidden tab the browser slows down,
+  sooner after a bucket sync). An `unavailable` answer, a failed request (also
+  one with no answer in 15 s) or an answer that keeps naming a different track
+  is asked again after 30 s. There is one pending request per song, dropped on
+  a song change.
+- These repeats run in any tab for a listener who has joined, and only in a
+  visible tab for a person who has not joined or has stopped: they get the Join
+  button, never audio. None are made without a position to follow or in the
+  last 5 s of the song; one that was held back is made as soon as it may. The
+  status and note change only with an answer.
+- Only the API's own `forbidden` and `listen_disabled` errors end access. Any
+  other 403 or 404 (say, from a proxy) counts as a failed request.
 - There are no seek, skip or pause controls. The listener sets the volume
   and mute (kept in the browser). Pausing from the system media controls
   while Bao plays leaves the session; the page shows Join again.
 - Audio keeps playing in a background tab.
-- Every 60 s the page checks `/api/v1/listen/me`. On 403 it stops the audio
+- Every 60 s the page checks `/api/v1/listen/me`. On a `forbidden` 403 it stops the audio
   and shows "Your access to listen along has ended".
 
 When there is no audio (no file, storage not set up, bucket down) or access

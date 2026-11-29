@@ -17,13 +17,21 @@ import {
 	TRACK_MISMATCH_RETRIES,
 	TRACK_MISMATCH_RETRY_MS,
 	UNAVAILABLE_RETRY_MS,
+	accessEnd,
+	askAfter,
+	askDue,
+	askIn,
 	audioNote,
+	endNote,
+	hasNoAudio,
 	joinSeekMs,
 	nextStatus,
+	type Ask,
 	type ListenStatus,
 	parseVolume,
 	seekTarget,
 	shouldRefreshUrl,
+	songLeftMs,
 	syncAction
 } from './sync.ts';
 import {
@@ -40,8 +48,6 @@ export type { ListenStatus } from './sync.ts';
 
 const ERROR_RETRIES = 3;
 const ERROR_BACKOFF_MS = 5000;
-const ACCESS_ENDED_NOTE = 'Your access to listen along has ended';
-const OFF_NOTE = 'Listen along is off right now';
 
 class ListenPlayer {
 	joined = $state(false);
@@ -66,11 +72,12 @@ class ListenPlayer {
 	#expiresAt: number | null = null;
 	/** Generation of the request in flight, if any. */
 	#fetchingGen: number | null = null;
+	/** The pending request for this song, if any (made by the tick). */
+	#ask: Ask | null = null;
 	#lastSeek = 0;
 	#errors = 0;
 	/** Pause events we caused ourselves (not the OS or a headset button). */
 	#quietPauses = 0;
-	#timers = new Set<ReturnType<typeof setTimeout>>();
 	#loop: ReturnType<typeof setInterval> | null = null;
 	#accessLoop: ReturnType<typeof setInterval> | null = null;
 	#progress = new ProgressTracker((track_id, heard_ms, keepalive) =>
@@ -199,7 +206,7 @@ class ListenPlayer {
 		this.#gen++;
 		this.#trackId = id;
 		this.#errors = 0;
-		this.#clearTimers();
+		this.#ask = null;
 		this.#clearSource();
 		setMediaMetadata(this.#np?.track);
 		if (!id) {
@@ -212,11 +219,15 @@ class ListenPlayer {
 		void this.#loadAudio(this.#gen, 0, false);
 	}
 
-	/** GET /listen/audio for the current track; `andPlay` resumes after a URL refresh. */
+	/**
+	 * GET /listen/audio for the current track; `andPlay` resumes after a URL refresh.
+	 * A repeat changes nothing on the page until its answer.
+	 */
 	async #loadAudio(gen: number, attempt: number, andPlay: boolean): Promise<void> {
 		const el = this.#audio;
 		if (!el || gen !== this.#gen || this.#fetchingGen === gen) return;
 		this.#fetchingGen = gen;
+		this.#ask = null;
 		let res;
 		try {
 			res = await fetchListenAudio(await listenAuth.getToken());
@@ -231,20 +242,19 @@ class ListenPlayer {
 
 		if (res.track_id !== this.#trackId) {
 			// The server still answers for the previous song: ask again shortly.
-			if (attempt < TRACK_MISMATCH_RETRIES) {
-				this.#later(() => void this.#loadAudio(gen, attempt + 1, andPlay), TRACK_MISMATCH_RETRY_MS);
-			} else {
-				this.status = 'no-audio';
-				this.note = audioNote(res.reason ?? 'unavailable');
+			if (attempt < TRACK_MISMATCH_RETRIES && !hasNoAudio(this.status)) {
+				this.#ask = askIn(TRACK_MISMATCH_RETRY_MS, attempt + 1);
+				return;
 			}
+			if (!hasNoAudio(this.status)) this.note = audioNote(res.reason ?? 'unavailable');
+			this.status = 'no-audio';
+			this.#ask = askIn(UNAVAILABLE_RETRY_MS);
 			return;
 		}
 		if (!res.url) {
 			this.status = 'no-audio';
 			this.note = audioNote(res.reason);
-			if (res.reason === 'unavailable') {
-				this.#later(() => void this.#loadAudio(gen, 0, false), UNAVAILABLE_RETRY_MS);
-			}
+			this.#ask = askAfter(res.reason);
 			return;
 		}
 		if (res.content_type && el.canPlayType(res.content_type) === '') {
@@ -266,14 +276,12 @@ class ListenPlayer {
 	}
 
 	async #onAudioError(err: unknown, gen: number, attempt: number, andPlay: boolean) {
-		if (err instanceof ApiError && err.status === 403) {
-			this.#endAccess();
+		const end = err instanceof ApiError ? accessEnd(err) : null;
+		if (end) {
+			this.#endAccess(end === 'disabled');
 			return;
 		}
-		if (err instanceof ApiError && err.status === 404) {
-			this.#endAccess(true);
-			return;
-		}
+		this.#ask = askIn(UNAVAILABLE_RETRY_MS);
 		if (err instanceof ApiError && err.status === 401) {
 			const access = await listenAuth.check();
 			if (gen !== this.#gen) return;
@@ -290,7 +298,6 @@ class ListenPlayer {
 		}
 		this.status = 'no-audio';
 		this.note = audioNote('unavailable');
-		this.#later(() => void this.#loadAudio(gen, 0, andPlay), UNAVAILABLE_RETRY_MS);
 	}
 
 	#tick(): void {
@@ -299,6 +306,15 @@ class ListenPlayer {
 		const np = this.#np;
 		const target = this.#target();
 		const ownerPlaying = !!np?.is_playing && target != null;
+		const ask = this.#ask;
+		const due = askDue(ask, {
+			nowMs: Date.now(),
+			leftMs: songLeftMs(target, np?.track?.duration_ms ?? 0),
+			joined: this.joined,
+			hidden: document.hidden,
+			ownerPlaying
+		});
+		if (due) void this.#loadAudio(this.#gen, ask.attempt, false);
 		const hasSource = !!el.src;
 		// The file ran out: wait for the next song, unless Bao went back.
 		if (el.ended && (target == null || target >= el.duration * 1000 - DRIFT_MS)) {
@@ -326,7 +342,8 @@ class ListenPlayer {
 				return;
 			case 'play':
 				if (shouldRefreshUrl(this.#expiresAt, Date.now())) {
-					void this.#loadAudio(this.#gen, 0, true);
+					// A pending or failed request keeps its own pace.
+					if (!this.#ask && !hasNoAudio(this.status)) void this.#loadAudio(this.#gen, 0, true);
 					return;
 				}
 				el.currentTime = action.toMs / 1000;
@@ -403,7 +420,6 @@ class ListenPlayer {
 	#onError(): void {
 		const el = this.#audio;
 		if (!el?.getAttribute('src') || !this.#trackId) return;
-		const gen = this.#gen;
 		this.ready = false;
 		this.#errors++;
 		if (this.#errors > ERROR_RETRIES) {
@@ -412,7 +428,7 @@ class ListenPlayer {
 			return;
 		}
 		this.status = 'loading';
-		this.#later(() => void this.#loadAudio(gen, 0, this.joined), ERROR_BACKOFF_MS * this.#errors);
+		this.#ask = askIn(ERROR_BACKOFF_MS * this.#errors);
 	}
 
 	// ---------- access ----------
@@ -437,10 +453,10 @@ class ListenPlayer {
 		this.joined = false;
 		this.#gen++;
 		this.#stopAccessChecks();
-		this.#clearTimers();
+		this.#ask = null;
 		this.#clearSource();
 		this.status = off ? 'off' : 'access-ended';
-		this.note = off ? OFF_NOTE : ACCESS_ENDED_NOTE;
+		this.note = endNote(off);
 	}
 
 	// ---------- housekeeping ----------
@@ -458,19 +474,6 @@ class ListenPlayer {
 		this.#quietPauses = 0;
 	}
 
-	#later(fn: () => void, ms: number): void {
-		const id = setTimeout(() => {
-			this.#timers.delete(id);
-			fn();
-		}, ms);
-		this.#timers.add(id);
-	}
-
-	#clearTimers(): void {
-		for (const id of this.#timers) clearTimeout(id);
-		this.#timers.clear();
-	}
-
 	/** Signed out or left the page: back to the start. */
 	#reset(): void {
 		this.joined = false;
@@ -479,7 +482,7 @@ class ListenPlayer {
 		this.#trackId = undefined;
 		this.#accessEnded = false;
 		this.#stopAccessChecks();
-		this.#clearTimers();
+		this.#ask = null;
 		this.#clearSource();
 		this.status = 'waiting';
 		this.note = null;

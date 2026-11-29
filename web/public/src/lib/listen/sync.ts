@@ -16,8 +16,14 @@ export const CHECK_MS = 1000;
 export const IDLE_MAX_AGE_MS = 60_000;
 /** Fetch a new URL when the current one has less than this left. */
 export const URL_REFRESH_MARGIN_MS = 60_000;
-/** Ask again after an "unavailable" answer. */
+/** Ask again after an "unavailable" answer or a failed request. */
 export const UNAVAILABLE_RETRY_MS = 30_000;
+/** Ask again after a "not_found" answer: a file may be uploaded mid-song. */
+export const MISSING_RETRY_MS = 60_000;
+/** ... this much later while the owner is paused (every 5 minutes in all). */
+export const MISSING_PAUSED_EXTRA_MS = 240_000;
+/** Never ask again with less than this left of the song. */
+export const RETRY_MIN_LEFT_MS = 5_000;
 /** Re-check access this often while joined. */
 export const ACCESS_CHECK_MS = 60_000;
 /** The server may still answer for the previous song right after a change. */
@@ -105,6 +111,63 @@ export function shouldRefreshUrl(expiresAtMs: number | null, nowMs: number): boo
 	return expiresAtMs - nowMs < URL_REFRESH_MARGIN_MS;
 }
 
+/** What is left of the song: null with nothing to follow, Infinity with no known duration. */
+export function songLeftMs(target: number | null, durationMs: number): number | null {
+	if (target == null) return null;
+	return durationMs > 0 ? durationMs - target : Infinity;
+}
+
+/** The one pending request for the current song's audio. */
+export type Ask = {
+	atMs: number;
+	/** Counts the quick repeats after a track mismatch. */
+	attempt: number;
+	/** The song had no file (asked for less often while the owner is paused). */
+	missing: boolean;
+};
+
+export type AskContext = {
+	nowMs: number;
+	leftMs: number | null;
+	joined: boolean;
+	hidden: boolean;
+	ownerPlaying: boolean;
+};
+
+/**
+ * Make the pending request now? Someone who joined is asked for in any tab;
+ * someone who has not (or stopped) only in a visible tab, where Join appears
+ * once there is audio. A request held back is made on the first tick that
+ * allows it.
+ */
+export function askDue(ask: Ask | null, c: AskContext): ask is Ask {
+	if (!ask) return false;
+	const wait = ask.missing && !c.ownerPlaying ? MISSING_PAUSED_EXTRA_MS : 0;
+	if (c.nowMs < ask.atMs + wait) return false;
+	if (c.leftMs == null || c.leftMs < RETRY_MIN_LEFT_MS) return false;
+	return c.joined || !c.hidden;
+}
+
+/** A request due in `ms`. */
+export function askIn(ms: number, attempt = 0, nowMs = Date.now()): Ask {
+	return { atMs: nowMs + ms, attempt, missing: false };
+}
+
+/** The next request after an answer without a URL; null: none for this song. */
+export function askAfter(reason: ListenAudioReason | null, nowMs = Date.now()): Ask | null {
+	if (reason === 'not_found') return { ...askIn(MISSING_RETRY_MS, 0, nowMs), missing: true };
+	return reason === 'unavailable' ? askIn(UNAVAILABLE_RETRY_MS, 0, nowMs) : null;
+}
+
+/**
+ * Whether an API error ends listening: only the API's own codes count, so an
+ * error page of a proxy in between is just a failed request.
+ */
+export function accessEnd(err: { status: number; code: string }): 'forbidden' | 'disabled' | null {
+	if (err.status === 403 && err.code === 'forbidden') return 'forbidden';
+	return err.status === 404 && err.code === 'listen_disabled' ? 'disabled' : null;
+}
+
 /** The note shown for an audio answer without a URL. */
 export function audioNote(reason: ListenAudioReason | null | undefined): string | null {
 	switch (reason) {
@@ -119,6 +182,11 @@ export function audioNote(reason: ListenAudioReason | null | undefined): string 
 		default:
 			return null;
 	}
+}
+
+/** The note shown once access ended, or (`off`) listen along was switched off. */
+export function endNote(off: boolean): string {
+	return off ? 'Listen along is off right now' : 'Your access to listen along has ended';
 }
 
 /** A stored volume: a number in 0..1, DEFAULT_VOLUME when missing or invalid. */
@@ -143,6 +211,11 @@ export type ListenStatus =
 	/** Listen along was switched off on the server. */
 	| 'off';
 
+/** No audio for this song: stays until a retry or the next song loads some. */
+export function hasNoAudio(status: ListenStatus): boolean {
+	return status === 'no-audio' || status === 'cant-play';
+}
+
 /** HTMLMediaElement.readyState values. */
 const HAVE_METADATA = 1;
 const HAVE_FUTURE_DATA = 3;
@@ -165,7 +238,7 @@ export type StatusInput = {
  * "preparing" means the metadata is still on its way.
  */
 export function nextStatus(s: StatusInput): ListenStatus {
-	if (s.current === 'no-audio' || s.current === 'cant-play') return s.current;
+	if (hasNoAudio(s.current)) return s.current;
 	if (!s.hasTrack || s.targetMs == null) return 'waiting';
 	if (s.current === 'ended' && s.paused) return 'ended';
 	if (!s.ownerPlaying) return 'paused-by-owner';

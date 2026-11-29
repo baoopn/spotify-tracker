@@ -19,7 +19,7 @@ type AudioURL struct {
 
 const (
 	foundTTL      = time.Hour       // a found file's extension is cached this long
-	missingTTL    = 5 * time.Minute // "no file" is cached this long
+	missingTTL    = time.Minute     // "no file" is cached this long (files are uploaded mid-song)
 	headTTL       = time.Minute     // lifetime of a HEAD probe URL
 	headTimeout   = 2 * time.Second // per HEAD request
 	lookupTimeout = 6 * time.Second // all HEAD requests of one lookup

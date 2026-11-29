@@ -102,7 +102,7 @@ func toolNames(t *testing.T, cs *mcp.ClientSession) []string {
 	var names []string
 	for _, tool := range res.Tools {
 		names = append(names, tool.Name)
-		// The re-queues and manual lyrics are the only write tools.
+		// The re-queues, manual lyrics and the audio sync are the only write tools.
 		if write := writeTools[tool.Name]; tool.Annotations == nil || tool.Annotations.ReadOnlyHint == write {
 			t.Errorf("tool %s: read-only hint wrong (write tool = %v)", tool.Name, write)
 		}

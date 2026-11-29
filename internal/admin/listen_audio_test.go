@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -152,6 +153,21 @@ func TestTracksAudioFilterInvalid(t *testing.T) {
 		if rec := getLyrics(h, "/tracks?"+q); lyricsErrCode(rec) != want {
 			t.Errorf("%s = %s, want %s", q, lyricsErrCode(rec), want)
 		}
+	}
+}
+
+// The MCP handler can start a sync, audited as the mcp actor.
+func TestSyncAudioThroughMCPHandler(t *testing.T) {
+	sync := &fakeSyncer{res: listen.SyncResult{Files: 7, Added: 3}}
+	audit := newListenersHarness().audit
+	h := ReadOnlyHandler(&API{Deps: Deps{Log: slog.New(slog.DiscardHandler), AudioSync: sync}, auditor: audit})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/listen/audio/sync", nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"added":3`) || sync.calls != 1 {
+		t.Fatalf("sync = %d %s (calls %d)", rec.Code, rec.Body, sync.calls)
+	}
+	if c := audit.calls; len(c) != 1 || c[0].action != "listen.audio_synced" {
+		t.Errorf("audit = %+v", c)
 	}
 }
 

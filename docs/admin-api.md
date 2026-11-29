@@ -106,8 +106,7 @@ Sign-out is done client-side with Clerk (`clerk.signOut()`).
   ],
   "version": "1.2.3",
   "up_next": UpNext | null,
-  "listen_storage": ListenStorage | null,
-  "listen_audio": { "available": boolean } | null
+  "listen_storage": ListenStorage | null
 }
 ```
 `Summary = { total_plays, unique_tracks, unique_artists, listening_ms, first_played_at, last_played_at, enriched_tracks }`.
@@ -128,10 +127,6 @@ type UpNext = {
     artists: { id: string; name: string }[]; album_name: string; cover_image_url: string }[];
 };
 ```
-
-`listen_audio` says whether the track playing now has an audio file, as the
-audio status route answers it: null when nothing plays, listen along is off,
-or the check failed (logged; the overview never fails because of it).
 
 `listen_storage` sums up the listen-along audio files (one query over
 `track_audio` and the history). It is null when listen along or the S3
@@ -434,7 +429,8 @@ bucket could not be listed; no rows changed). Audit action:
 The status route reads `track_audio` in one query. For the first ID (the
 song playing now) with no row it also asks the bucket (the cached HEAD
 lookups of `/listen/audio`), so a file uploaded since the last sync shows at
-once; `size_bytes` is then null. It never signs or returns a URL, and is not
+once; `size_bytes` is then null. After a storage error the bucket is not
+asked again for 30 s. It never signs or returns a URL, and is not
 audited. With listen along or the S3 storage off, every track is
 `available: false`.
 

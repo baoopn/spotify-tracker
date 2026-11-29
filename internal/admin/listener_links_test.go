@@ -174,7 +174,7 @@ func newTestDirectory(t *testing.T) (*LinkDirectory, *[]*user.CreateParams) {
 	d.list = func(context.Context, *user.ListParams) (*clerk.UserList, error) { return &clerk.UserList{}, nil }
 	d.create = func(_ context.Context, p *user.CreateParams) (*clerk.User, error) {
 		created = append(created, p)
-		return &clerk.User{}, nil
+		return &clerk.User{ID: "user_new", CreatedAt: 1700000000123}, nil
 	}
 	return d, &created
 }
@@ -251,8 +251,9 @@ func TestLinkDirectoryLookup(t *testing.T) {
 
 func TestLinkDirectoryCreate(t *testing.T) {
 	d, created := newTestDirectory(t)
-	if err := d.Create(context.Background(), "ann@example.com"); err != nil {
-		t.Fatal(err)
+	made, err := d.Create(context.Background(), "ann@example.com")
+	if err != nil || made.ClerkUserID != "user_new" || made.Email != "ann@example.com" || made.AccountCreatedAt.UnixMilli() != 1700000000123 {
+		t.Fatalf("created = %+v %v", made, err)
 	}
 	// Only the email: no role, no metadata, no password, no sign-up rule
 	// skipped.
@@ -284,7 +285,7 @@ func TestLinkDirectoryCreate(t *testing.T) {
 		{errors.New("dial"), listen.ErrAccountsUnavailable},
 	} {
 		d.create = func(context.Context, *user.CreateParams) (*clerk.User, error) { return nil, c.err }
-		if err := d.Create(context.Background(), "ann@example.com"); !errors.Is(err, c.want) {
+		if a, err := d.Create(context.Background(), "ann@example.com"); !errors.Is(err, c.want) || a.ClerkUserID != "" {
 			t.Errorf("%v = %v", c.err, err)
 		}
 	}

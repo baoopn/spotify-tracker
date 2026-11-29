@@ -77,8 +77,9 @@ type linkDirectory interface {
 	Lookup(ctx context.Context, email string) (LinkAccounts, error)
 	// Create adds an account with the email, no role and no password:
 	// ErrAccountExists, ErrEmailNotUsable or ErrAccountsUnavailable. An
-	// existing account stays as it is.
-	Create(ctx context.Context, email string) error
+	// existing account stays as it is. On success it returns the account that
+	// this call made.
+	Create(ctx context.Context, email string) (store.LinkAccount, error)
 	// RevokeInvitation revokes a pending Clerk invitation.
 	RevokeInvitation(ctx context.Context, id string) error
 }
@@ -87,6 +88,7 @@ type linkDirectory interface {
 type linkStore interface {
 	LinkClaimable(ctx context.Context, hash []byte, email string, maxClaims int) error
 	CheckListenerClaim(ctx context.Context, c store.LinkClaim, maxClaims int) error
+	RecordLinkAccount(ctx context.Context, tokenHash []byte, a store.LinkAccount) error
 	ClaimListenerLink(ctx context.Context, c store.LinkClaim, maxClaims int) (store.ClaimedLink, error)
 	Audit(ctx context.Context, actor, action string, detail any, ip string) error
 }
@@ -147,7 +149,7 @@ func (l *Links) Claim(ctx context.Context, in ClaimInput) error {
 	claim.UserIDs, claim.Emails, claim.Refuse = acc.UserIDs, acc.Emails, acc.Refuse
 	// Nothing is created for an email the link may not have.
 	if err := l.db.CheckListenerClaim(ctx, claim, LinkMaxClaims); err != nil {
-		return err
+		return accountGone(err)
 	}
 	// From here on finish even if the visitor leaves: an account is not left
 	// without its claim.
@@ -162,7 +164,7 @@ func (l *Links) Claim(ctx context.Context, in ClaimInput) error {
 	}
 	c, err := l.db.ClaimListenerLink(ctx, claim, LinkMaxClaims)
 	if err != nil {
-		return err
+		return accountGone(err)
 	}
 	if !c.Again {
 		if err := l.db.Audit(ctx, in.Email, "listener.link_claimed", map[string]any{"id": c.LinkID, "listener_id": c.ListenerID}, ""); err != nil {
@@ -182,9 +184,16 @@ func (l *Links) Claim(ctx context.Context, in ClaimInput) error {
 // the returned claim when nobody could sign in with the email (the attempt
 // then counts as a refused one).
 func (l *Links) createAccount(ctx context.Context, claim store.LinkClaim) (store.LinkClaim, error) {
-	err := l.clerk.Create(ctx, claim.Email)
+	made, err := l.clerk.Create(ctx, claim.Email)
 	switch {
 	case err == nil:
+		// Recorded only here, where our own call made it: only recorded
+		// accounts are ever deleted as unused.
+		made.Email = claim.Email
+		if err := l.db.RecordLinkAccount(ctx, claim.TokenHash, made); err != nil {
+			l.log.ErrorContext(ctx, "recording the account of an invite link claim failed; it will never be deleted",
+				slog.String("clerk_user_id", made.ClerkUserID), logging.Err(err))
+		}
 		return claim, nil
 	case errors.Is(err, ErrEmailNotUsable):
 		claim.Refuse = true
@@ -200,4 +209,13 @@ func (l *Links) createAccount(ctx context.Context, claim store.LinkClaim) (store
 	}
 	claim.UserIDs, claim.Emails, claim.Refuse = acc.UserIDs, acc.Emails, acc.Refuse || !acc.Owned
 	return claim, nil
+}
+
+// accountGone makes a claim whose account was just deleted as unused a
+// temporary problem: the next try makes a new account.
+func accountGone(err error) error {
+	if errors.Is(err, store.ErrAccountGone) {
+		return fmt.Errorf("%w: %w", ErrAccountsUnavailable, err)
+	}
+	return err
 }

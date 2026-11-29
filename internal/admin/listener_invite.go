@@ -222,6 +222,19 @@ func listenerExists(w http.ResponseWriter) {
 	writeError(w, http.StatusConflict, "listener_exists", "this email is already invited")
 }
 
+// inviteFailed writes the response when the row of an invite, resend or
+// re-grant could not be stored.
+func (a *API) inviteFailed(w http.ResponseWriter, r *http.Request, err error) {
+	switch {
+	case errors.Is(err, store.ErrListenerExists):
+		listenerExists(w)
+	case errors.Is(err, store.ErrAccountGone):
+		writeError(w, http.StatusServiceUnavailable, "clerk_unavailable", "their unused account was just deleted; try again")
+	default:
+		a.internal(w, r, err)
+	}
+}
+
 // invite invites a validated email: an existing Clerk account gets the
 // listener role, anyone else a Clerk invitation; then the row is created
 // and audited. On failure it writes the error response and returns ok false.
@@ -261,11 +274,7 @@ func (a *API) invite(w http.ResponseWriter, r *http.Request, email string) (res 
 	res.listener, err = db.CreateListener(ctx, n)
 	if err != nil {
 		a.undoInvite(ctx, n.ClerkInvitationID, roleUser)
-		if errors.Is(err, store.ErrListenerExists) {
-			listenerExists(w)
-			return res, false
-		}
-		a.internal(w, r, err)
+		a.inviteFailed(w, r, err)
 		return res, false
 	}
 	if found {
@@ -388,14 +397,11 @@ func (a *API) resendToAccount(w http.ResponseWriter, r *http.Request, l store.Li
 
 // resendFailed writes the response of a row that changed meanwhile.
 func (a *API) resendFailed(w http.ResponseWriter, r *http.Request, err error) {
-	switch {
-	case errors.Is(err, domain.ErrNotFound):
+	if errors.Is(err, domain.ErrNotFound) {
 		writeError(w, http.StatusConflict, "not_pending", "this invitation is no longer pending")
-	case errors.Is(err, store.ErrListenerExists):
-		listenerExists(w)
-	default:
-		a.internal(w, r, err)
+		return
 	}
+	a.inviteFailed(w, r, err)
 }
 
 // regrantListener brings a revoked listener back on the same row, the only
@@ -444,14 +450,12 @@ func (a *API) regrantListener(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		a.undoInvite(ctx, g.ClerkInvitationID, roleUser)
 		switch {
-		case errors.Is(err, store.ErrListenerExists):
-			listenerExists(w)
 		case errors.Is(err, store.ErrListenerNotRevoked):
 			notRevoked(w)
 		case errors.Is(err, domain.ErrNotFound):
 			writeError(w, http.StatusNotFound, "not_found", "listener not found")
 		default:
-			a.internal(w, r, err)
+			a.inviteFailed(w, r, err)
 		}
 		return
 	}

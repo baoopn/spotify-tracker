@@ -106,29 +106,49 @@ func (q *Queries) GetListener(ctx context.Context, id int64) (Listener, error) {
 }
 
 // CreateListener adds an invited listener. ErrListenerExists when a live row
-// already has the email or Clerk user.
-func (q *Queries) CreateListener(ctx context.Context, n NewListener) (Listener, error) {
-	l, err := scanListener(q.db.QueryRow(ctx, `INSERT INTO listeners
-			(email, invited_by, clerk_user_id, clerk_invitation_id, invited_email, invited_user_id)
-		VALUES ($1, $2, $3, $4, $1, $3) RETURNING `+listenerColumns,
-		strings.ToLower(strings.TrimSpace(n.Email)), n.InvitedBy, n.ClerkUserID, n.ClerkInvitationID))
-	if err != nil {
-		return Listener{}, listenerErr("create listener", err)
-	}
-	return l, nil
+// already has the email or Clerk user, ErrAccountGone when the account was
+// just deleted as unused.
+func (s *Store) CreateListener(ctx context.Context, n NewListener) (Listener, error) {
+	var out Listener
+	email := strings.ToLower(strings.TrimSpace(n.Email))
+	err := s.InTx(ctx, func(q *Queries) error {
+		if err := lockListenerLinks(ctx, q); err != nil {
+			return err
+		}
+		if err := adminInvites(ctx, q, email, n.ClerkUserID); err != nil {
+			return err
+		}
+		l, err := scanListener(q.db.QueryRow(ctx, `INSERT INTO listeners
+				(email, invited_by, clerk_user_id, clerk_invitation_id, invited_email, invited_user_id)
+			VALUES ($1, $2, $3, $4, $1, $3) RETURNING `+listenerColumns, email, n.InvitedBy, n.ClerkUserID, n.ClerkInvitationID))
+		if err != nil {
+			return listenerErr("create listener", err)
+		}
+		out = l
+		return nil
+	})
+	return out, err
 }
 
 // SetListenerInvitation stores a new Clerk invitation ID on a listener still
 // invited with email (domain.ErrNotFound otherwise: the invitation went to an
 // address that is no longer the row's). The admin invited that email from then on.
-func (q *Queries) SetListenerInvitation(ctx context.Context, id int64, email, invitationID string) (Listener, error) {
-	l, err := scanListener(q.db.QueryRow(ctx, `UPDATE listeners SET clerk_invitation_id = $2,
-			invited_email = email, invited_user_id = NULL
-		WHERE id = $1 AND status = 'invited' AND email = $3 RETURNING `+listenerColumns, id, invitationID, email))
-	if err != nil {
-		return Listener{}, listenerErr("set listener invitation", err)
-	}
-	return l, nil
+func (s *Store) SetListenerInvitation(ctx context.Context, id int64, email, invitationID string) (Listener, error) {
+	var out Listener
+	err := s.InTx(ctx, func(q *Queries) error {
+		if err := lockListenerLinks(ctx, q); err != nil {
+			return err
+		}
+		l, err := scanListener(q.db.QueryRow(ctx, `UPDATE listeners SET clerk_invitation_id = $2,
+				invited_email = email, invited_user_id = NULL
+			WHERE id = $1 AND status = 'invited' AND email = $3 RETURNING `+listenerColumns, id, invitationID, email))
+		if err != nil {
+			return listenerErr("set listener invitation", err)
+		}
+		out = l
+		return adminInvites(ctx, q, email, nil)
+	})
+	return out, err
 }
 
 // ApproveListener makes a pending listener (still with email) the admin's own
@@ -148,7 +168,7 @@ func (s *Store) ApproveListener(ctx context.Context, id int64, email, clerkUserI
 			return listenerErr("approve listener", err)
 		}
 		out = l
-		return nil
+		return adminInvites(ctx, q, email, &clerkUserID)
 	})
 	return out, err
 }
@@ -230,6 +250,9 @@ func (s *Store) RegrantListener(ctx context.Context, id int64, g Regrant) (Liste
 			return listenerErr("regrant listener", err)
 		}
 		out = l
+		if err := adminInvites(ctx, q, l.Email, l.ClerkUserID); err != nil {
+			return err
+		}
 		return cancelLinksOf(ctx, q, id)
 	})
 	return out, err

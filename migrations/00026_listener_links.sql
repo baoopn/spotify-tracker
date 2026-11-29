@@ -26,10 +26,25 @@ ALTER TABLE listeners ADD COLUMN via_link boolean NOT NULL DEFAULT false;
 ALTER TABLE listeners ADD COLUMN invited_email text;
 ALTER TABLE listeners ADD COLUMN invited_user_id text;
 UPDATE listeners SET invited_email = email, invited_user_id = clerk_user_id;
+-- Clerk accounts our own create call made for a claim: the only ones that may ever be deleted as
+-- unused. No foreign keys: a record outlives its link and listener rows.
+CREATE TABLE listener_link_accounts (
+    clerk_user_id      text        PRIMARY KEY,
+    link_id            bigint,
+    email              text        NOT NULL CHECK (email = lower(email)),
+    account_created_at timestamptz NOT NULL,
+    created_at         timestamptz NOT NULL DEFAULT now(),
+    candidate_since    timestamptz,
+    deleted_at         timestamptz,
+    kept_reason        text,
+    CHECK (deleted_at IS NULL OR kept_reason IS NULL)
+);
+CREATE INDEX listener_link_accounts_email_idx ON listener_link_accounts (email);
 -- +goose StatementEnd
 
 -- +goose Down
 -- +goose StatementBegin
+DROP TABLE listener_link_accounts;
 -- Without links nothing would limit a pending row whose email came from one.
 DELETE FROM listeners WHERE status = 'invited' AND invited_email IS DISTINCT FROM email;
 ALTER TABLE listeners DROP COLUMN invited_user_id;

@@ -14,13 +14,16 @@ import (
 )
 
 type fakeLinkStore struct {
-	calls     []string // in order, with the directory's
-	claimable error
-	check     error
-	claim     error
-	result    store.ClaimedLink
-	got       store.LinkClaim
-	audits    []string
+	calls      []string // in order, with the directory's
+	claimable  error
+	check      error
+	claim      error
+	result     store.ClaimedLink
+	got        store.LinkClaim
+	audits     []string
+	recorded   []store.LinkAccount
+	recordHash []byte
+	recordErr  error
 }
 
 func (f *fakeLinkStore) LinkClaimable(_ context.Context, _ []byte, _ string, maxClaims int) error {
@@ -29,6 +32,12 @@ func (f *fakeLinkStore) LinkClaimable(_ context.Context, _ []byte, _ string, max
 		return errors.New("wrong limit")
 	}
 	return f.claimable
+}
+
+func (f *fakeLinkStore) RecordLinkAccount(_ context.Context, hash []byte, a store.LinkAccount) error {
+	f.recorded = append(f.recorded, a)
+	f.recordHash = hash
+	return f.recordErr
 }
 
 func (f *fakeLinkStore) CheckListenerClaim(_ context.Context, c store.LinkClaim, _ int) error {
@@ -76,12 +85,15 @@ func (d *fakeDirectory) Lookup(context.Context, string) (LinkAccounts, error) {
 	return d.acc, d.lookupErr
 }
 
-func (d *fakeDirectory) Create(_ context.Context, email string) error {
+func (d *fakeDirectory) Create(_ context.Context, email string) (store.LinkAccount, error) {
 	d.db.calls = append(d.db.calls, "create "+email)
 	if d.onCreate != nil {
 		d.onCreate()
 	}
-	return d.createErr
+	if d.createErr != nil {
+		return store.LinkAccount{}, d.createErr
+	}
+	return store.LinkAccount{ClerkUserID: "user_new", Email: email, AccountCreatedAt: time.Unix(1, 0)}, nil
 }
 
 func (d *fakeDirectory) RevokeInvitation(_ context.Context, id string) error {
@@ -184,6 +196,41 @@ func TestClaimRefusals(t *testing.T) {
 		if !errors.Is(err, c.want) || strings.Join(h.db.calls, ",") != c.calls || len(h.db.audits) != 0 {
 			t.Errorf("%s = %v, calls %v, audits %v", c.name, err, h.db.calls, h.db.audits)
 		}
+	}
+}
+
+// Only an account our own call made is recorded.
+func TestClaimRecordsCreatedAccount(t *testing.T) {
+	ctx := context.Background()
+	h := newTestLinks(t)
+	if err := h.l.Claim(ctx, h.in); err != nil || len(h.db.recorded) != 1 || h.db.recorded[0].ClerkUserID != "user_new" ||
+		h.db.recorded[0].Email != "ann@example.com" || !bytes.Equal(h.db.recordHash, hashToken(h.in.Token)) {
+		t.Errorf("recorded = %+v %v", h.db.recorded, err)
+	}
+	for name, mut := range map[string]func(*linksHarness){
+		"owned":       func(h *linksHarness) { h.dir.acc.Owned = true },
+		"exists":      func(h *linksHarness) { h.dir.createErr, h.dir.again = ErrAccountExists, &LinkAccounts{Owned: true} },
+		"refused":     func(h *linksHarness) { h.dir.createErr = ErrEmailNotUsable },
+		"clerk error": func(h *linksHarness) { h.dir.createErr = ErrAccountsUnavailable },
+	} {
+		h := newTestLinks(t)
+		mut(h)
+		_ = h.l.Claim(ctx, h.in)
+		if len(h.db.recorded) != 0 {
+			t.Errorf("%s: recorded %+v", name, h.db.recorded)
+		}
+	}
+	// Not recorded: the claim stands, and the log names the account.
+	h = newTestLinks(t)
+	h.db.recordErr = errors.New("db down")
+	if err := h.l.Claim(ctx, h.in); err != nil || !strings.Contains(h.logs.String(), "level=ERROR") || !strings.Contains(h.logs.String(), "user_new") {
+		t.Errorf("record failure = %v, logs %s", err, h.logs.String())
+	}
+	// The account was deleted between the lookup and the claim: try again.
+	h = newTestLinks(t)
+	h.dir.acc.Owned, h.db.claim = true, store.ErrAccountGone
+	if err := h.l.Claim(ctx, h.in); !errors.Is(err, ErrAccountsUnavailable) {
+		t.Errorf("gone = %v", err)
 	}
 }
 

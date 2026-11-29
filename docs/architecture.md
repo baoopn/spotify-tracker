@@ -927,8 +927,9 @@ characters). An invite is still the admin's choice; there is no sign-up.
   trusted-proxy rules, or none when those rules give none (the peer may be a
   proxy). At most 20 checks per client per hour reach Cloudflare, all public
   forms together. A rejected token, or one made for a host other than the
-  `PUBLIC_URL` host or for another widget action (neither checked in
-  development; a reply without an action is fine), is 422 "The check failed.
+  `PUBLIC_URL` host or for another widget action (`listen-request` here,
+  `listen-claim` for invite links; neither check runs in development, and a
+  reply without an action is fine), is 422 "The check failed.
   Try again."; siteverify not answering (network error, timeout, non-200,
   `internal-error`) or refusing our secret is 503 `turnstile_unavailable`.
   Nothing is stored then. The log names Cloudflare's documented error codes or

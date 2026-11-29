@@ -19,9 +19,12 @@ const (
 	turnstileTimeout = 5 * time.Second
 	// turnstileTokenMax is Cloudflare's documented longest token.
 	turnstileTokenMax = 2048
-	// TurnstileAction is the widget action of the /listen forms. A reply
-	// without an action is accepted (the widget may not set one).
-	TurnstileAction = "listen"
+	// TurnstileActionRequest and TurnstileActionClaim are the widget actions
+	// of the public /listen forms. A reply without an action is accepted (the
+	// widget may not set one).
+	TurnstileActionRequest = "listen-request"
+	// TurnstileActionClaim is the action of invite link claims.
+	TurnstileActionClaim = "listen-claim"
 )
 
 var (
@@ -52,14 +55,17 @@ type Turnstile struct {
 	// hostname, when set, must match the hostname in Cloudflare's reply (the
 	// site the widget ran on).
 	hostname string
-	url      string
-	client   *http.Client
+	// action is the widget action a reply may name.
+	action string
+	url    string
+	client *http.Client
 }
 
-// NewTurnstile builds a verifier for secret. hostname is the expected site
-// host ("" skips the check, e.g. in development).
-func NewTurnstile(secret, hostname string) *Turnstile {
-	return &Turnstile{secret: secret, hostname: strings.ToLower(hostname), url: TurnstileVerifyURL,
+// NewTurnstile builds a verifier for secret and one form's widget action.
+// hostname is the expected site host ("" skips the host and action checks,
+// e.g. in development).
+func NewTurnstile(secret, hostname, action string) *Turnstile {
+	return &Turnstile{secret: secret, hostname: strings.ToLower(hostname), action: action, url: TurnstileVerifyURL,
 		client: &http.Client{Timeout: turnstileTimeout}}
 }
 
@@ -119,7 +125,7 @@ func (t *Turnstile) Verify(parent context.Context, token, remoteIP string) error
 	if !strings.EqualFold(reply.Hostname, t.hostname) {
 		return fmt.Errorf("%w: hostname mismatch", ErrTurnstileFailed)
 	}
-	if reply.Action != "" && reply.Action != TurnstileAction {
+	if reply.Action != "" && reply.Action != t.action {
 		return fmt.Errorf("%w: action mismatch", ErrTurnstileFailed)
 	}
 	return nil

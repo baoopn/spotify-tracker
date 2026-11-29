@@ -46,7 +46,7 @@ func fakeSiteverify(t *testing.T, hostname string, status int, got *[]map[string
 }
 
 func testTurnstile(srv *httptest.Server, secret, host string) *Turnstile {
-	v := NewTurnstile(secret, host)
+	v := NewTurnstile(secret, host, TurnstileActionRequest)
 	v.url = srv.URL
 	return v
 }
@@ -88,7 +88,7 @@ func TestTurnstileUnavailable(t *testing.T) {
 		}
 	}
 	// Network error; the secret and token never show in the error.
-	v := NewTurnstile(passSecret, "")
+	v := NewTurnstile(passSecret, "", TurnstileActionRequest)
 	v.url = "http://127.0.0.1:1/siteverify"
 	err := v.Verify(ctx, "secret-token", "")
 	if !errors.Is(err, ErrTurnstileUnavailable) || strings.Contains(err.Error(), passSecret) || strings.Contains(err.Error(), "secret-token") {
@@ -126,7 +126,9 @@ func TestTurnstileReplies(t *testing.T) {
 		{`{"success":true,"hostname":"evil.example.com"}`, ErrTurnstileFailed, "hostname mismatch"},
 		{`{"success":true}`, ErrTurnstileFailed, "hostname mismatch"},
 		{`{"success":true,"hostname":"listening.example.com","action":"login"}`, ErrTurnstileFailed, "action mismatch"},
-		{`{"success":true,"hostname":"listening.example.com","action":"listen"}`, nil, ""},
+		{`{"success":true,"hostname":"listening.example.com","action":"listen-claim"}`, ErrTurnstileFailed, "action mismatch"},
+		{`{"success":true,"hostname":"listening.example.com","action":"listen-request"}`, nil, ""},
+		{`{"success":true,"hostname":"listening.example.com","action":""}`, nil, ""},
 		{`{"success":true,"hostname":"listening.example.com"}`, nil, ""},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(c.reply)) }))

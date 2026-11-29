@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/baoopn/spotify-tracker/internal/config"
+	"github.com/baoopn/spotify-tracker/internal/listen"
 	"github.com/baoopn/spotify-tracker/internal/staticsite"
 )
 
@@ -131,14 +132,14 @@ func TestListenOptions(t *testing.T) {
 func TestListenTurnstileHost(t *testing.T) {
 	cfg := listenCfg()
 	cfg.Turnstile = config.Turnstile{SiteKey: "1x00000000000000000000AA", SecretKey: "1x0000000000000000000000000000000AA"}
-	if !cfg.Turnstile.Enabled() || listenTurnstile(cfg) == nil {
+	if !cfg.Turnstile.Enabled() || listenTurnstile(cfg, listen.TurnstileActionClaim) == nil {
 		t.Fatal("turnstile off")
 	}
-	if got := fmt.Sprintf("%+v", *listenTurnstile(cfg)); !strings.Contains(got, "hostname:listening.example.com") {
+	if got := fmt.Sprintf("%+v", *listenTurnstile(cfg, listen.TurnstileActionClaim)); !strings.Contains(got, "hostname:listening.example.com action:listen-claim") {
 		t.Errorf("verifier = %s", got)
 	}
 	cfg.Env = "development"
-	if got := fmt.Sprintf("%+v", *listenTurnstile(cfg)); !strings.Contains(got, "hostname: ") {
+	if got := fmt.Sprintf("%+v", *listenTurnstile(cfg, listen.TurnstileActionClaim)); !strings.Contains(got, "hostname: ") {
 		t.Errorf("development verifier = %s", got)
 	}
 }

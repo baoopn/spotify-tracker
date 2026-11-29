@@ -66,7 +66,7 @@ func listenOptions(cfg config.API, st *store.Store, rdb *redis.Client, auth *adm
 	if st != nil && rdb != nil {
 		reqs := listenRequests(cfg, st, rdb, mail, log)
 		if cfg.Turnstile.Enabled() {
-			reqs.WithTurnstile(listenTurnstile(cfg))
+			reqs.WithTurnstile(listenTurnstile(cfg, listen.TurnstileActionRequest))
 			o.TurnstileSiteKey = strings.TrimSpace(cfg.Turnstile.SiteKey)
 		}
 		o.Requests = reqs
@@ -75,7 +75,7 @@ func listenOptions(cfg config.API, st *store.Store, rdb *redis.Client, auth *adm
 	if st != nil && rdb != nil && auth != nil {
 		links := listen.NewLinks(st, rdb, admin.NewLinkDirectory(auth), log.With(slog.String("component", "listen_links")))
 		if cfg.Turnstile.Enabled() {
-			links.WithTurnstile(listenTurnstile(cfg))
+			links.WithTurnstile(listenTurnstile(cfg, listen.TurnstileActionClaim))
 		}
 		o.Links = links // left nil (not a typed nil) without Clerk
 	}
@@ -163,15 +163,15 @@ func listenRequests(cfg config.API, st *store.Store, rdb *redis.Client, mail *no
 	return listen.NewRequests(st, rdb, mail, email, rlog)
 }
 
-// listenTurnstile verifies Turnstile tokens. Outside development the reply's
+// listenTurnstile verifies Turnstile tokens of one form (action). Outside development the reply's
 // hostname must be the PUBLIC_URL host (config validation makes sure there
 // is one).
-func listenTurnstile(cfg config.API) *listen.Turnstile {
+func listenTurnstile(cfg config.API, action string) *listen.Turnstile {
 	host := ""
 	if u, err := url.Parse(cfg.PublicURL); err == nil && !cfg.IsDevelopment() {
 		host = u.Hostname()
 	}
-	return listen.NewTurnstile(strings.TrimSpace(cfg.Turnstile.SecretKey), host)
+	return listen.NewTurnstile(strings.TrimSpace(cfg.Turnstile.SecretKey), host, action)
 }
 
 func strOr(s *string) string {

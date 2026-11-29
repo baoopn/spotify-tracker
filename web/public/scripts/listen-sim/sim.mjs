@@ -25,12 +25,25 @@ const keyOf = (/** @type {string} */ id) => id.replace(/0+$/, '');
 export class Sim {
 	clock = new Clock();
 	connection = 'live';
+	/** The page's estimate (live.svelte.ts): the smallest of the last 20 samples. */
 	skewMs = 0;
+	/** @type {number[]} */
+	#skewSamples = [];
+	/** How far the server's clock is off. */
+	serverOffsetMs = 0;
 	inGesture = false;
 	/** iOS: an element plays only after play() or load() inside a click. */
 	ios = false;
 	/** Elements whose play() the browser refuses. @type {Set<FakeAudio>} */
 	refused = new Set();
+	/** The refusal comes this much later. */
+	refuseDelayMs = 0;
+	/** Check the requests for each song, by the order they were made in. */
+	countedPerSong = true;
+	/** No timeupdate events. */
+	noTimeupdate = false;
+	/** What the page stored on the device. @type {Map<string, string>} */
+	stored = new Map();
 	/** Durations in ms. @type {Record<string, number>} */
 	songs = { A: 180_000, B: 200_000, C: 190_000, D: 170_000 };
 	/** @type {Record<string, Partial<import('./audio.mjs').FakeFile> | null>} */
@@ -58,7 +71,7 @@ export class Sim {
 	check = () => 'ok';
 	/** @type {{ kind: Kind, at: number, key: string | undefined }[]} */
 	requests = [];
-	/** @type {{ key: string, heardMs: number, at: number }[]} */
+	/** @type {{ key: string, heardMs: number, at: number, keepalive: boolean }[]} */
 	progress = [];
 	/** @type {Segment[]} */
 	segments = [];
@@ -78,6 +91,12 @@ export class Sim {
 	window = new FakeTarget();
 	/** @type {Record<string, () => void>} */
 	media = {};
+	/** @type {{ metadata: { title: string } | null, setActionHandler: Function }} */
+	mediaSession = {
+		metadata: null,
+		setActionHandler: (/** @type {string} */ a, /** @type {() => void} */ fn) =>
+			(this.media[a] = fn)
+	};
 	/** @type {any} */
 	np = null;
 	/** @type {any} */
@@ -110,20 +129,16 @@ export class Sim {
 		this.clock.onStep = () => this.#watch();
 		g.document = this.document;
 		g.window = this.window;
-		const store = new Map();
 		g.localStorage = {
-			getItem: (/** @type {string} */ k) => store.get(k) ?? null,
-			setItem: (/** @type {string} */ k, /** @type {string} */ v) => store.set(k, v)
+			getItem: (/** @type {string} */ k) => this.stored.get(k) ?? null,
+			setItem: (/** @type {string} */ k, /** @type {string} */ v) => this.stored.set(k, v)
 		};
-		g.HTMLMediaElement = { HAVE_METADATA: 1, HAVE_FUTURE_DATA: 3 };
-		const navigator = {
-			connection: { saveData },
-			mediaSession: {
-				metadata: null,
-				setActionHandler: (/** @type {string} */ a, /** @type {() => void} */ fn) =>
-					(this.media[a] = fn)
+		g.MediaMetadata = class {
+			constructor(/** @type {object} */ init) {
+				Object.assign(this, init);
 			}
 		};
+		const navigator = { connection: { saveData }, mediaSession: this.mediaSession };
 		Object.defineProperty(g, 'navigator', { value: navigator, configurable: true });
 		// The query gives every scenario a fresh player; its helpers keep no state.
 		const url = new URL('../../src/lib/listen/player.svelte.ts', import.meta.url);
@@ -198,7 +213,7 @@ export class Sim {
 		return {
 			is_playing: !!o?.playing,
 			progress_ms: o ? Math.round(this.pos) : null,
-			fetched_at: new Date(now).toISOString(),
+			fetched_at: new Date(now + this.serverOffsetMs).toISOString(),
 			changed_at: o ? new Date(o.changedAt).toISOString() : null,
 			track: o
 				? { id: idOf(o.key), name: o.key, duration_ms: this.songs[o.key], artists: [], album: null }
@@ -215,6 +230,10 @@ export class Sim {
 	/** @param {any} np */
 	deliver(np) {
 		this.np = np;
+		if (np) {
+			this.#skewSamples = [...this.#skewSamples, Date.now() - Date.parse(np.fetched_at)].slice(-20);
+			this.skewMs = Math.min(...this.#skewSamples);
+		}
 		this.snapshots.push(this.now);
 		this.player.update(np, this.enabled);
 		this.#watch();
@@ -281,9 +300,10 @@ export class Sim {
 		return this.requests.filter((r) => r.kind === kind).length;
 	}
 
-	/** @param {{ track_id: string, heard_ms: number }} body */
-	heard(body) {
-		this.progress.push({ key: keyOf(body.track_id), heardMs: body.heard_ms, at: this.now });
+	/** @param {{ track_id: string, heard_ms: number }} body @param {boolean} keepalive */
+	heard(body, keepalive) {
+		const key = keyOf(body.track_id);
+		this.progress.push({ key, heardMs: body.heard_ms, at: this.now, keepalive });
 	}
 
 	/** @param {string} url */
@@ -326,6 +346,11 @@ export class Sim {
 	/** Run until `ms` before (negative: after) the end of Bao's song. @param {number} ms */
 	async toEnd(ms) {
 		await this.run(this.left - ms);
+	}
+
+	/** The audio is this much behind Bao (a slow start, buffering). @param {number} ms */
+	lag(ms) {
+		this.sounding[0].currentTime = (this.pos - ms) / 1000;
 	}
 
 	// ---------- what was heard ----------
@@ -407,7 +432,7 @@ export class Sim {
 		}
 		const times = this.requests.filter((r) => r.kind === 'next');
 		let run = 1;
-		for (let i = 1; i < times.length; i++) {
+		for (let i = 1; this.countedPerSong && i < times.length; i++) {
 			const [a, b] = [times[i - 1], times[i]];
 			run = a.key === b.key ? run + 1 : 1;
 			assert.ok(run <= 5, 'next: at most 5 per song');

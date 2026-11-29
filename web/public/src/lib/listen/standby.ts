@@ -8,7 +8,8 @@ import { live } from '../live.svelte';
 import type { ListenAudioNext } from './types';
 import { fetchListenAudioNext } from './api';
 import { listenAuth } from './auth.svelte';
-import { handOff, nextAskDue, type HandOffContext } from './next.ts';
+import { SteadyClock, mono } from './clock.ts';
+import { NEXT_COUNT_MS, handOff, nextAskDue, type HandOffContext } from './next.ts';
 import { accessEnd, expiryMs, shouldRefreshUrl } from './sync.ts';
 
 const HAVE_METADATA = 1;
@@ -18,7 +19,7 @@ export type NextSong = {
 	/** The song it follows. */
 	forId: string;
 	expiresAt: number | null;
-	/** When the server last named it. */
+	/** When the server last named it (monotonic). */
 	answeredAt: number;
 };
 
@@ -43,20 +44,23 @@ export class Standby {
 	trusted = true;
 	/** The browser refused to play a swapped element: no more next songs this visit. */
 	off = false;
-	/** When the current song ends (client time); null when unknown. */
+	/** When the current song ends (monotonic); null when unknown. */
 	endAt: number | null = null;
 	#spare: HTMLAudioElement | null = null;
 	#next: NextSong | null = null;
-	/** The song playing now, and the requests made for it. */
+	readonly clock = new SteadyClock();
+	/** The latest snapshot's time on the server, and when it came (monotonic). */
+	#fetchedAt = NaN;
+	#arrivedAt = -Infinity;
+	/** The song playing now. */
 	#current: string | null = null;
-	#asks = 0;
-	#lastAsk = -Infinity;
+	/** Requests made lately, by song: a song that comes back keeps its count. */
+	#asked = new Map<string, { asks: number; lastMs: number }>();
 	/** Bumped when pending replies no longer count. */
 	#gen = 0;
 	/** Generation of the request in flight, if any. */
 	#askingGen: number | null = null;
 	#timer: ReturnType<typeof setTimeout> | null = null;
-	#timerAt = 0;
 	#onTimer: () => void;
 	#onAccessEnd: (off: boolean) => void;
 
@@ -71,6 +75,7 @@ export class Standby {
 		this.trusted = true;
 		this.off = false;
 		this.#current = null;
+		this.#asked.clear();
 		const offs = [active, spare].map((el) => {
 			const onError = () => {
 				if (el === this.#spare && this.#next) this.clear();
@@ -96,21 +101,26 @@ export class Standby {
 	}
 
 	/** Every tick: get the next song ready. True: start it now. */
-	look(c: Look, nowMs = Date.now()): boolean {
+	look(c: Look): boolean {
+		const nowMs = mono();
+		if (c.fetchedAtMs !== this.#fetchedAt) this.#arrivedAt = nowMs;
+		this.#fetchedAt = c.fetchedAtMs;
 		this.#observe(c.trackId, c.leftMs, nowMs);
 		this.#askIfDue(c, nowMs);
-		const next = this.#usable(nowMs);
+		const next = this.#usable();
 		const step = handOff({
 			...c,
 			nowMs,
-			snapshotAgeMs: live.serverNow(nowMs) - c.fetchedAtMs,
+			snapshotAgeMs: live.serverNow() - c.fetchedAtMs,
+			arrivedAgoMs: nowMs - this.#arrivedAt,
+			steady: this.clock.check(nowMs),
 			streamLive: live.connection === 'live',
-			readyState: next && next.forId === this.#current ? (this.#spare?.readyState ?? 0) : 0,
+			readyState: next ? (this.#spare?.readyState ?? 0) : 0,
 			answerAgeMs: next ? nowMs - next.answeredAt : Infinity,
 			trusted: this.trusted,
 			endAtMs: this.endAt
 		});
-		if (step === 'arm' && this.endAt != null) this.arm(this.endAt, nowMs);
+		if (step === 'arm' && this.endAt != null) this.arm(this.endAt);
 		else this.disarm();
 		return step === 'start';
 	}
@@ -119,8 +129,6 @@ export class Standby {
 		if (trackId !== this.#current) {
 			this.clear();
 			this.#current = trackId;
-			this.#asks = 0;
-			this.#lastAsk = -Infinity;
 			this.endAt = null;
 		}
 		if (leftMs == null || !Number.isFinite(leftMs)) this.endAt = null;
@@ -131,20 +139,22 @@ export class Standby {
 	#askIfDue(c: Look, nowMs: number): void {
 		const id = this.#current;
 		if (this.off || !id || this.#askingGen === this.#gen) return;
+		const old = (a: { lastMs: number }) => nowMs - a.lastMs > NEXT_COUNT_MS;
+		for (const [song, a] of this.#asked) if (old(a)) this.#asked.delete(song);
+		const { asks, lastMs } = this.#asked.get(id) ?? { asks: 0, lastMs: -Infinity };
 		const { connection } = navigator as Navigator & { connection?: { saveData?: boolean } };
 		const due = nextAskDue({
 			...c,
 			nowMs,
 			saveData: !!connection?.saveData,
 			activeHealthy: c.activeOk,
-			asks: this.#asks,
-			lastAskMs: this.#lastAsk,
+			asks,
+			lastAskMs: lastMs,
 			loaded: !!this.#next,
 			answeredAtMs: this.#next?.answeredAt ?? 0
 		});
 		if (!due) return;
-		this.#asks++;
-		this.#lastAsk = nowMs;
+		this.#asked.set(id, { asks: asks + 1, lastMs: nowMs });
 		void this.#ask(id, this.#gen);
 	}
 
@@ -161,7 +171,7 @@ export class Standby {
 		if (this.#askingGen === gen) this.#askingGen = null;
 		if (gen !== this.#gen || id !== this.#current) return;
 		if (end) this.#onAccessEnd(end === 'disabled');
-		else if (res?.for_track_id === id) this.#onAnswer(res, id);
+		else if (res && (res.for_track_id === id || res.reason === 'idle')) this.#onAnswer(res, id);
 	}
 
 	#onAnswer(res: ListenAudioNext, id: string): void {
@@ -173,7 +183,7 @@ export class Standby {
 			return;
 		}
 		if (this.#next?.trackId === res.track_id) {
-			this.#next.answeredAt = Date.now();
+			this.#next.answeredAt = mono();
 			return;
 		}
 		this.clear();
@@ -181,7 +191,7 @@ export class Standby {
 			trackId: res.track_id,
 			forId: id,
 			expiresAt: expiryMs(res.expires_at),
-			answeredAt: Date.now()
+			answeredAt: mono()
 		};
 		el.preload = 'auto';
 		el.src = res.url;
@@ -189,16 +199,16 @@ export class Standby {
 	}
 
 	/** The loaded song, when it can be played now. */
-	#usable(nowMs: number): NextSong | null {
+	#usable(): NextSong | null {
 		const next = this.#next;
 		const el = this.#spare;
 		if (!next || !el || this.off || el.readyState < HAVE_METADATA) return null;
-		return shouldRefreshUrl(next.expiresAt, nowMs) ? null : next;
+		return shouldRefreshUrl(next.expiresAt, Date.now()) ? null : next;
 	}
 
 	/** This song is loaded and can be played now. */
 	has(trackId: string | null): boolean {
-		return trackId != null && this.#usable(Date.now())?.trackId === trackId;
+		return trackId != null && this.#usable()?.trackId === trackId;
 	}
 
 	/**
@@ -221,12 +231,10 @@ export class Standby {
 		this.#next = song;
 	}
 
-	/** Run the player's tick at `atMs` (one timer at a time). */
-	arm(atMs: number, nowMs = Date.now()): void {
-		if (this.#timer && this.#timerAt === atMs) return;
+	/** Run the player's tick at `atMs` (monotonic; one timer at a time). */
+	arm(atMs: number): void {
 		this.disarm();
-		this.#timerAt = atMs;
-		const wait = Math.max(0, atMs - nowMs);
+		const wait = Math.max(0, atMs - mono());
 		this.#timer = setTimeout(() => {
 			this.#timer = null;
 			this.#onTimer();

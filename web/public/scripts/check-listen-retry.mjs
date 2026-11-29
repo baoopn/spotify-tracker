@@ -83,7 +83,14 @@ assert.equal(hasNoAudio('loading'), false);
 
 // One pending request per song: the player keeps a deadline, never a timer per
 // failure (piled-up timers once reloaded a working source every second).
-const player = readFileSync(new URL('../src/lib/listen/player.svelte.ts', import.meta.url), 'utf8');
-assert.doesNotMatch(player, /setTimeout\(/, 'retries go through #ask');
+/** @param {string} file */
+const timeouts = (file) =>
+	readFileSync(new URL(`../src/lib/listen/${file}.ts`, import.meta.url), 'utf8').match(
+		/setTimeout\(/g
+	)?.length ?? 0;
+for (const file of ['player.svelte', 'request', 'deck', 'handover', 'next', 'access', 'sync']) {
+	assert.equal(timeouts(file), 0, `${file}: retries go through #ask`);
+}
+assert.equal(timeouts('standby'), 1, 'one timer, for the start and the 8 s');
 
 console.log('check-listen-retry: ok');

@@ -7,6 +7,7 @@ import { untrack } from 'svelte';
 import { live } from '../live.svelte';
 import type { NowPlaying } from '../types';
 import { AccessWatch } from './access';
+import { mono } from './clock.ts';
 import { Deck } from './deck';
 import { Handover } from './handover';
 import { presenceTrackId } from './presence';
@@ -98,7 +99,7 @@ class ListenPlayer {
 		expire: () => this.#gen++,
 		own: (song) => this.#own(song),
 		changeTrack: (id) => this.#changeTrack(id),
-		play: (el) => this.#play(el),
+		play: () => this.#play(),
 		tick: () => this.#tick(),
 		error: () => this.#onError(),
 		endAccess: (off) => this.#endAccess(off)
@@ -140,6 +141,7 @@ class ListenPlayer {
 		}
 		this.#enabled = true;
 		if (this.#accessEnded) return;
+		this.#deck.notePause();
 		const id = np?.track?.id ?? null;
 		// While predicting, the tick compares the song instead.
 		if (id !== this.#trackId && !this.#handover.predicting) {
@@ -161,7 +163,7 @@ class ListenPlayer {
 		if (at != null && this.#deck.ready) this.#deck.seek(at);
 		// Play in the gesture (unlocks iOS); the next tick pauses again if Bao is paused.
 		const gen = this.#gen;
-		el.play().then(
+		this.#deck.play().then(
 			() => this.#tick(),
 			(err) => this.#onPlayRejected(el, gen, err)
 		);
@@ -244,11 +246,12 @@ class ListenPlayer {
 		this.#expiresAt = res.expiresAt;
 		this.ready = false;
 		this.#deck.load(res.url);
-		if (andPlay && this.joined) this.#play(el);
+		if (andPlay && this.joined) this.#play();
 	}
 
 	#tick(): void {
 		if (!this.#enabled || this.#accessEnded) return;
+		this.#deck.notePause();
 		if (!this.#handover.settled()) return;
 		const { el } = this.#deck;
 		if (!el) return;
@@ -288,7 +291,7 @@ class ListenPlayer {
 			audioMs: el.currentTime * 1000,
 			targetMs: target,
 			audioDurationMs: el.duration * 1000,
-			msSinceSeek: Date.now() - this.#deck.lastSeek
+			msSinceSeek: mono() - this.#deck.lastSeek
 		});
 
 		switch (action.kind) {
@@ -306,7 +309,7 @@ class ListenPlayer {
 					return;
 				}
 				this.#deck.seek(action.toMs);
-				this.#play(el);
+				this.#play();
 				break;
 			case 'seek':
 				this.#deck.seek(action.toMs);
@@ -331,12 +334,13 @@ class ListenPlayer {
 		this.status = next;
 	}
 
-	#play(el: HTMLAudioElement): void {
+	#play(): void {
+		const { el } = this.#deck;
 		const gen = this.#gen;
-		el.play().catch((err) => this.#onPlayRejected(el, gen, err));
+		this.#deck.play().catch((err) => this.#onPlayRejected(el, gen, err));
 	}
 
-	#onPlayRejected(el: HTMLAudioElement, gen: number, err: unknown): void {
+	#onPlayRejected(el: HTMLAudioElement | null, gen: number, err: unknown): void {
 		if (el !== this.#deck.el || gen !== this.#gen) return;
 		const name = err instanceof DOMException ? err.name : '';
 		// AbortError: a new source replaced this one; the next tick retries.

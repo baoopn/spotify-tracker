@@ -402,6 +402,8 @@ await scenario('nothing credited while predicting', async (s) => {
 		await s.run(1000);
 		assert.equal(s.song, 'B');
 		const { joined, status } = s.player;
+		const ahead = s.sounding[0].currentTime * 1000 - s.pos;
+		assert.ok(Math.abs(ahead) < 300, `B plays on undisturbed: ${ahead}`);
 		assert.notEqual(presenceState({ joined, status, hidden: false }), 'listening');
 	}
 	assert.equal(s.credited('A'), before);

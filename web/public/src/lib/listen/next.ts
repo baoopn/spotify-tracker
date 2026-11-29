@@ -1,7 +1,8 @@
 // When to get the next song ready, and when to trust it (pure, no runes;
 // tested by scripts/check-listen-next.mjs). The next song is asked for near the
 // end of this one, starts on time at the predicted end, and stops again as soon
-// as a snapshot says Bao hears something else.
+// as a snapshot says Bao hears something else. Times are monotonic (clock.ts),
+// except where they are the server's own.
 
 /** Ask for the next song with this much of the current one left. */
 export const NEXT_WINDOW_MS = 40_000;
@@ -11,8 +12,9 @@ export const NEXT_CONFIRM_LEFT_MS = 12_000;
 export const NEXT_CONFIRM_MAX_AGE_MS = 15_000;
 /** Never ask sooner than this after the last request. */
 export const NEXT_RETRY_MS = 10_000;
-/** Requests per song. */
+/** Requests per song, until NEXT_COUNT_MS pass without one. */
 export const NEXT_MAX_ASKS = 5;
+export const NEXT_COUNT_MS = 60_000;
 /** No point asking with less left. */
 export const NEXT_MIN_LEFT_MS = 2_000;
 /** Set the one-shot timer for the start this long before it. */
@@ -23,8 +25,8 @@ export const HANDOFF_EARLY_MS = 400;
 export const PREDICT_MAX_MS = 8_000;
 /** Predict only on a snapshot at most this old. */
 export const PREDICT_SNAPSHOT_MAX_AGE_MS = 8_000;
-/** A snapshot this close to the start may have been made before it. */
-export const NEWS_SLACK_MS = 500;
+/** The client's idea of a snapshot's age may differ this much from its time here. */
+export const SNAPSHOT_AGE_SLACK_MS = 2_000;
 /** The old song this close to its end is not a contradiction. */
 export const END_REPORT_SLACK_MS = 1_500;
 
@@ -65,7 +67,11 @@ export type HandOffContext = {
 	joined: boolean;
 	/** The snapshot says playing. */
 	ownerPlaying: boolean;
+	/** The snapshot's age by the server's clock (estimated), and since it came. */
 	snapshotAgeMs: number;
+	arrivedAgoMs: number;
+	/** The system clock has not jumped lately. */
+	steady: boolean;
 	/** The snapshots come from the open stream. */
 	streamLive: boolean;
 	/** The loaded next song's readyState; 0 when none is loaded for this song. */
@@ -84,7 +90,9 @@ export type HandOffContext = {
 /** Start the next song now, set the timer for it, or leave it to the snapshot. */
 export function handOff(c: HandOffContext): 'no' | 'arm' | 'start' {
 	if (!c.joined || !c.ownerPlaying || !c.streamLive || !c.trusted || !c.activeOk) return 'no';
-	if (!(c.snapshotAgeMs <= PREDICT_SNAPSHOT_MAX_AGE_MS)) return 'no';
+	if (!c.steady) return 'no';
+	if (!(Math.max(c.snapshotAgeMs, c.arrivedAgoMs) <= PREDICT_SNAPSHOT_MAX_AGE_MS)) return 'no';
+	if (Math.abs(c.snapshotAgeMs - c.arrivedAgoMs) > SNAPSHOT_AGE_SLACK_MS) return 'no';
 	if (c.readyState < HAVE_FUTURE_DATA || !(c.answerAgeMs <= NEXT_CONFIRM_MAX_AGE_MS)) return 'no';
 	if (c.endAtMs == null) return 'no';
 	const left = c.endAtMs - c.nowMs;
@@ -103,9 +111,11 @@ export type VerdictContext = {
 	predictedId: string;
 	oldId: string;
 	oldDurationMs: number;
-	/** Server time of the predicted start. */
-	startedMs: number;
-	/** How long ago (client time) it started. */
+	/** The snapshot the prediction was made on. */
+	baseFetchedAtMs: number;
+	/** When the old song ends by that snapshot (the server's clock). */
+	endsAtMs: number;
+	/** How long ago the predicted song started; Infinity when the clock jumped. */
 	elapsedMs: number;
 };
 
@@ -115,10 +125,13 @@ export function predictionVerdict(
 ): 'pending' | 'confirmed' | 'revert' | 'drop' | 'timeout' {
 	if (c.trackId === c.predictedId) return 'confirmed';
 	if (c.trackId !== c.oldId) return 'drop';
-	if (c.fetchedAtMs > c.startedMs + NEWS_SLACK_MS) {
+	// Only newer snapshots are news, by the server's clock alone.
+	if (c.fetchedAtMs > c.baseFetchedAtMs) {
 		if (!c.playing) return 'revert';
-		// Looped, or sought back.
-		if (c.progressMs != null && c.progressMs < c.oldDurationMs - END_REPORT_SLACK_MS) {
+		// Looped, or sought back: it ends later than thought.
+		const leftMs = c.progressMs == null ? 0 : c.oldDurationMs - c.progressMs;
+		const endsAtMs = c.fetchedAtMs + leftMs;
+		if (leftMs > END_REPORT_SLACK_MS && endsAtMs > c.endsAtMs + END_REPORT_SLACK_MS) {
 			return 'revert';
 		}
 	}

@@ -66,7 +66,7 @@ await scenario('four songs in a row', async (s) => {
 });
 
 await scenario('slow stream: boundary follows the snapshots', async (s) => {
-	s.sseDelayMs = s.skewMs = 400;
+	s.sseDelayMs = 400;
 	await joinNear(s);
 	await s.run(60_000);
 	assert.ok(s.gap('A', 'B') < 50);
@@ -107,6 +107,10 @@ await scenario('file longer than the song: cut at the end', async (s) => {
 	s.files.A = { durationMs: s.songs.A + 5000 };
 	await joinNear(s);
 	await s.run(60_000);
+	assert.ok(
+		s.progress.every((p) => !p.keepalive),
+		'a swap sends with a fresh token'
+	);
 	assert.ok(s.gap('A', 'B') < 50);
 	return `gap ${s.gap('A', 'B')} ms`;
 });
@@ -433,4 +437,5 @@ await scenario('URL about to expire: loaded the normal way', async (s) => {
 });
 
 await import('./listen-sim/failures.mjs');
+await import('./listen-sim/guards.mjs');
 report('check-listen-player');

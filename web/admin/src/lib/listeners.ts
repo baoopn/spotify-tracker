@@ -2,6 +2,18 @@
 
 import { queryOptions } from '@tanstack/svelte-query';
 import { ADMIN_API, request } from './api';
+import { toasts } from './toast.svelte';
+import {
+	deliveryNote,
+	type Delivery,
+	type EmailVia,
+	type InviteEmail,
+	type InviteEmailPreview,
+	type InviteEmailSettings,
+	type InviteLink,
+	type InviteLinkCreated
+} from './invites';
+import type { OkResult } from './types';
 
 export type ListenerStatus = 'invited' | 'active' | 'revoked';
 
@@ -31,8 +43,9 @@ export type ListenersList = {
 	pending_requests: number;
 };
 
-export type InviteResult = { data: Listener; invitation_sent: boolean };
-export type ResendResult = { data: Listener };
+/** email_via is absent on an API before invites v2. */
+export type InviteResult = { data: Listener; invitation_sent: boolean; email_via?: EmailVia };
+export type ResendResult = { data: Listener; email_via?: EmailVia };
 export type ClerkCleanup = 'ok' | 'failed' | 'skipped';
 export type RevokeResult = { data: Listener; clerk_cleanup: ClerkCleanup };
 
@@ -42,16 +55,76 @@ export const listenersApi = {
 	list: ({ signal }: { signal?: AbortSignal } = {}) => request<ListenersList>(BASE, { signal }),
 	invite: (email: string) => request<InviteResult>(BASE, { method: 'POST', body: { email } }),
 	resend: (id: number) => request<ResendResult>(`${BASE}/${id}/resend`, { method: 'POST' }),
+	/** Only for a revoked row; its history stays. */
+	regrant: (id: number) => request<InviteResult>(`${BASE}/${id}/regrant`, { method: 'POST' }),
 	revoke: (id: number) => request<RevokeResult>(`${BASE}/${id}/revoke`, { method: 'POST' })
 };
 
 export const listenersKey = ['listeners'] as const;
+
+/** One toast for an invite, whoever started it: what happened to the email. */
+export function toastDelivery(d: Delivery): void {
+	const { tone, title, message } = deliveryNote(d);
+	toasts[tone](title, message);
+}
 
 export function listenersQuery() {
 	return queryOptions({
 		queryKey: listenersKey,
 		queryFn: ({ signal }) => listenersApi.list({ signal }),
 		refetchInterval: 60_000
+	});
+}
+
+export const linksApi = {
+	/** The URL is in this response only. */
+	create: (body: { label?: string; listener_id?: number }) =>
+		request<InviteLinkCreated>(`${BASE}/links`, { method: 'POST', body }),
+	cancel: (id: number) =>
+		request<{ data: InviteLink }>(`${BASE}/links/${id}/cancel`, { method: 'POST' })
+};
+
+export function linksQuery() {
+	return queryOptions({
+		queryKey: [...listenersKey, 'links'] as const,
+		queryFn: ({ signal }) =>
+			request<{ data: InviteLink[] }>(`${BASE}/links`, { signal }).then((r) => r.data ?? []),
+		refetchInterval: 60_000
+	});
+}
+
+const TEMPLATE = `${BASE}/email-template`;
+
+export const inviteEmailApi = {
+	save: (body: InviteEmail) => request<InviteEmailSettings>(TEMPLATE, { method: 'PUT', body }),
+	reset: () => request<InviteEmailSettings>(TEMPLATE, { method: 'DELETE' }),
+	/** Only ever goes to the signed-in admin. */
+	test: (body: InviteEmail) => request<OkResult>(`${TEMPLATE}/test`, { method: 'POST', body })
+};
+
+export const inviteEmailKey = ['invite-email'] as const;
+
+export function inviteEmailQuery() {
+	return queryOptions({
+		queryKey: inviteEmailKey,
+		queryFn: ({ signal }) => request<InviteEmailSettings>(TEMPLATE, { signal })
+	});
+}
+
+/** The email for unsaved values; idle for null. */
+export function emailPreviewQuery(values: InviteEmail | null) {
+	return queryOptions({
+		queryKey: [...inviteEmailKey, 'preview', values] as const,
+		queryFn: ({ signal }) =>
+			request<InviteEmailPreview>(`${TEMPLATE}/preview`, {
+				method: 'POST',
+				body: values,
+				signal
+			}),
+		enabled: values !== null,
+		staleTime: Infinity,
+		gcTime: 60_000,
+		retry: false
 	});
 }
 

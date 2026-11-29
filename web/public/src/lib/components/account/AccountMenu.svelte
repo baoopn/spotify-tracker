@@ -1,18 +1,18 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { resolve } from '$app/paths';
-	import { initials } from '#lib/account/redirect.js';
+	import { page } from '$app/state';
+	import { SIGN_IN_PATH, initials, signInHref } from '#lib/account/redirect.js';
 	import { listenAuth } from '#lib/listen/auth.svelte.js';
 
 	// Header account control. Renders nothing while listen along is off, and
-	// loads Clerk on / only for a likely session or a Sign in click.
+	// loads Clerk on / only for a likely session. Sign in is a plain link.
 	onMount(() => {
 		void listenAuth.peek();
 	});
 
 	const menuId = $props.id();
 	let open = $state(false);
-	let signingIn = $state(false);
 	let button = $state<HTMLButtonElement | null>(null);
 	let menu = $state<HTMLDivElement | null>(null);
 
@@ -22,16 +22,12 @@
 	const pending = $derived(
 		!profile && (status === 'idle' || status === 'loading' || status === 'checking')
 	);
-	const label = $derived(profile?.name || profile?.email || 'Account');
-
-	async function signIn() {
-		signingIn = true;
-		try {
-			await listenAuth.openSignIn();
-		} finally {
-			signingIn = false;
-		}
+	/** Failed: the menu opens again to say so. */
+	async function signOut() {
+		if (!(await listenAuth.signOut()) && listenAuth.profile) await show();
 	}
+
+	const label = $derived(profile?.name || profile?.email || 'Account');
 
 	function items(): HTMLElement[] {
 		return menu ? [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')] : [];
@@ -124,6 +120,9 @@
 						{#if profile.name}<p class="truncate font-semibold">{profile.name}</p>{/if}
 						<p class="truncate text-sm text-ink-soft">{profile.email}</p>
 					</div>
+					{#if listenAuth.signOutError}
+						<p class="px-3 py-2 text-sm text-ink-soft" role="alert">{listenAuth.signOutError}</p>
+					{/if}
 					{#if status === 'allowed'}
 						<a role="menuitem" class="item" href={resolve('/listen')} onclick={() => close(false)}
 							>Listen along</a
@@ -146,21 +145,17 @@
 						class="item"
 						onclick={() => run(() => listenAuth.openUserProfile())}>Manage profile</button
 					>
-					<button
-						type="button"
-						role="menuitem"
-						class="item"
-						onclick={() => run(() => listenAuth.signOut())}>Sign out</button
+					<button type="button" role="menuitem" class="item" onclick={() => run(signOut)}
+						>Sign out</button
 					>
 				</div>
 			{/if}
 		</div>
 	{:else if pending}
 		<span class="skeleton block size-11 rounded-full!" aria-hidden="true"></span>
-	{:else}
-		<button type="button" class="btn btn-secondary" onclick={signIn} disabled={signingIn}>
-			{signingIn ? 'Loading…' : 'Sign in'}
-		</button>
+	{:else if page.url.pathname !== SIGN_IN_PATH}
+		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- a site path (no base) -->
+		<a class="btn btn-secondary" href={signInHref(page.url.pathname + page.url.search)}>Sign in</a>
 	{/if}
 {/if}
 

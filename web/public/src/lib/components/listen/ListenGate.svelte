@@ -2,22 +2,24 @@
 	import type { Snippet } from 'svelte';
 	import BrandIcon from '../BrandIcon.svelte';
 	import ClerkMount from './ClerkMount.svelte';
+	import ListenInvite from './ListenInvite.svelte';
 	import RequestInvite from './RequestInvite.svelte';
 	import { listenAuth } from '#lib/listen/auth.svelte.js';
+	import { listenInvite } from '#lib/listen/invite.svelte.js';
 	import { browser } from '$app/env';
 	import { page } from '$app/state';
-	import { replaceState } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import {
-		hasClerkParams,
 		hasInviteTicket,
 		inviteMode,
-		stripClerkParams
+		stripClerkParams,
+		ticketStep
 	} from '#lib/account/invite.js';
 
 	let { children }: { children: Snippet } = $props();
 
 	const status = $derived(listenAuth.status);
-	// page.url follows goto and replaceState, so these update without a reload.
+	// page.url follows goto (Kit 3 shallow updates leave it alone), so these update without a reload.
 	// Not during prerender: the static shell has no query string.
 	const search = $derived(browser ? page.url.search : '');
 	const mode = $derived(inviteMode(search));
@@ -28,16 +30,29 @@
 	function stripInvite() {
 		const u = page.url;
 		// eslint-disable-next-line svelte/no-navigation-without-resolve -- same page, params stripped
-		replaceState(stripClerkParams(u.pathname, u.search, u.hash), {});
+		void goto(stripClerkParams(u.pathname, u.search, u.hash), { replace: true, reset: false });
 	}
 
-	// Signed in on this page (the sign-up or sign-in just finished): strip the
-	// params. An invite opened while already signed in keeps them for the notice.
-	const justSignedIn = $derived(listenAuth.everSignedOut && signedIn && hasClerkParams(search));
+	const step = $derived(ticketStep(search, { signedIn, everSignedOut: listenAuth.everSignedOut }));
 	$effect(() => {
-		if (justSignedIn) stripInvite();
+		if (step === 'strip') stripInvite();
 	});
+
+	// Access is known, so an invite link (#invite=) has something to say.
+	const settled = $derived(
+		status === 'allowed' ||
+			status === 'forbidden' ||
+			(status === 'signed-out' && !!listenAuth.clerk)
+	);
+
+	/** An invite link pasted into an open /listen tab only changes the hash. */
+	function onHashChange() {
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- same page, hash removed
+		listenInvite.capture((url) => void goto(url, { replace: true, reset: false }));
+	}
 </script>
+
+<svelte:window onhashchange={onHashChange} />
 
 {#snippet chip(text: string, spot: string)}
 	<p class="chip label" style:--chip="var({spot})">
@@ -46,7 +61,17 @@
 	</p>
 {/snippet}
 
-{#if ticket && signedIn && status !== 'signed-out' && !listenAuth.everSignedOut}
+{#if listenAuth.signOutError && !listenAuth.signingOut && signedIn && status !== 'error'}
+	<p class="chip label mb-6 [--chip:var(--spot-rose)]" role="alert">
+		{listenAuth.signOutError}
+	</p>
+{/if}
+
+{#if listenAuth.signingOut}
+	<section class="border-t border-ink pt-8" aria-busy="true">
+		<p class="label text-ink-soft" role="status">Signing out…</p>
+	</section>
+{:else if step === 'notice' && status !== 'signed-out'}
 	<!-- An invite link opened while signed in: Clerk only accepts it signed out. -->
 	<section class="border-t border-ink pt-8" aria-labelledby="listen-invite-h">
 		{@render chip("You're invited", '--spot-lilac')}
@@ -76,6 +101,27 @@
 			</button>
 		</div>
 	</section>
+{:else if settled && listenInvite.pending && !(ticket && !signedIn)}
+	<ListenInvite />
+{:else if settled && listenInvite.invalid}
+	<section class="border-t border-ink pt-8" aria-labelledby="listen-ended-h">
+		{@render chip('Link ended', '--spot-rose')}
+		<div role="alert">
+			<h2
+				id="listen-ended-h"
+				class="mt-5 font-display text-3xl font-semibold tracking-tight sm:text-4xl"
+			>
+				This invite link doesn't work any more
+			</h2>
+			<p class="mt-2 max-w-xl text-ink-soft">
+				It may have been used already, cancelled, or run out. Ask Bao for a new one.
+				{#if !signedIn}Used it yourself? Sign in with that email.{/if}
+			</p>
+		</div>
+		<button type="button" class="btn btn-primary mt-6" onclick={() => listenInvite.forget()}>
+			{signedIn ? 'Continue' : 'Sign in'}
+		</button>
+	</section>
 {:else if status === 'allowed'}
 	{@render children()}
 {:else if status === 'signed-out' && listenAuth.clerk}
@@ -84,19 +130,24 @@
 		aria-labelledby="listen-signin-h"
 	>
 		<div class="max-w-md">
-			{@render chip(mode === 'sign_up' ? "You're invited" : 'Invite only', '--spot-lilac')}
+			{@render chip(
+				mode === 'sign_up' || mode === 'sign_in' ? "You're invited" : 'Invite only',
+				'--spot-lilac'
+			)}
 			<h2
 				id="listen-signin-h"
 				class="mt-5 font-display text-4xl leading-[1.05] font-semibold tracking-[-0.02em] sm:text-5xl"
 			>
 				Hear what Bao hears
 			</h2>
-			{#if mode === 'used'}
+			{#if mode === 'complete'}
 				<p class="chip label mt-4 [--chip:var(--spot-butter)]" role="status">
 					<span class="size-1.5 rounded-full bg-ink" aria-hidden="true"></span>
 					Invite used
 				</p>
 				<p class="mt-2 text-ink-soft">This invite was already used. Sign in instead.</p>
+			{:else if mode === 'sign_in'}
+				<p class="mt-3 text-ink-soft">You may already have an account. Sign in to accept.</p>
 			{/if}
 			<p class="mt-3 flex items-center gap-2 text-ink-soft">
 				<BrandIcon name="headphones" class="size-5 shrink-0" />

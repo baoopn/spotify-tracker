@@ -13,6 +13,7 @@
 		KeyRound,
 		ListOrdered,
 		Mail,
+		MailPlus,
 		MicVocal,
 		Palette,
 		ScrollText,
@@ -88,6 +89,12 @@
 				{ href: resolve('settings/account'), label: 'Account', icon: CircleUser, exact: false },
 				{ href: resolve('settings/spotify'), label: 'Spotify', icon: KeyRound, exact: false },
 				{ href: resolve('settings/email'), label: 'Email alerts', icon: Mail, exact: false },
+				{
+					href: resolve('settings/invite-email'),
+					label: 'Invite email',
+					icon: MailPlus,
+					exact: false
+				},
 				{
 					href: resolve('settings/backups'),
 					label: 'Backups',

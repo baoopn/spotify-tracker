@@ -19,3 +19,10 @@ export function statusIds(ids: readonly (string | null | undefined)[]): string[]
 	}
 	return out;
 }
+
+/** Audio badges mean something only when listeners could hear audio at all. */
+export function audioShown(
+	list: { listen_enabled: boolean; audio_configured: boolean } | null | undefined
+): boolean {
+	return !!list && list.listen_enabled && list.audio_configured;
+}

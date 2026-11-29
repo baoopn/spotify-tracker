@@ -1,19 +1,23 @@
 <script lang="ts">
-	import { History, LoaderCircle, Send, UserRoundX } from '@lucide/svelte';
+	import { History, Link, LoaderCircle, Send, UserRoundCheck, UserRoundX } from '@lucide/svelte';
 	import { createMutation, useQueryClient } from '@tanstack/svelte-query';
 	import Badge, { type Tone } from '#lib/components/Badge.svelte';
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import EmptyState from '#lib/components/EmptyState.svelte';
 	import HistoryDialog from './HistoryDialog.svelte';
+	import LinkDialog from './LinkDialog.svelte';
 	import RelTime from '#lib/components/RelTime.svelte';
 	import { errorMessage } from '#lib/api.js';
 	import {
 		canResend,
+		linksApi,
 		listenersApi,
 		listenersKey,
+		toastDelivery,
 		type Listener,
 		type ListenerStatus
 	} from '#lib/listeners.js';
+	import type { InviteLinkCreated } from '#lib/invites.js';
 	import { toasts } from '#lib/toast.svelte.js';
 
 	let { listeners }: { listeners: Listener[] } = $props();
@@ -33,10 +37,46 @@
 
 	const resend = createMutation(() => ({
 		mutationFn: (id: number) => listenersApi.resend(id),
-		onSuccess: (res) => toasts.success('Invitation sent again', res.data.email),
+		onSuccess: (res) =>
+			toastDelivery({ email: res.data.email, invitation_sent: true, email_via: res.email_via }),
 		onError: (err) => toasts.error('Could not resend', errorMessage(err)),
 		onSettled: () => queryClient.invalidateQueries({ queryKey: listenersKey })
 	}));
+
+	let regrantOpen = $state(false);
+	let regrantFor = $state<Listener | null>(null);
+
+	const regrant = createMutation(() => ({
+		mutationFn: (id: number) => listenersApi.regrant(id),
+		onSuccess: (res) =>
+			toastDelivery({ ...res, email: res.data.email, active: res.data.status === 'active' }),
+		onError: (err) => toasts.error('Could not re-grant access', errorMessage(err)),
+		onSettled: () => queryClient.invalidateQueries({ queryKey: listenersKey })
+	}));
+
+	let created = $state.raw<InviteLinkCreated | null>(null);
+	let createdFor = $state<string | null>(null);
+
+	const getLink = createMutation(() => ({
+		gcTime: 0,
+		mutationFn: (l: Listener) => linksApi.create({ listener_id: l.id }),
+		onSuccess: (res, l) => {
+			createdFor = l.email;
+			created = res;
+			getLink.reset(); // the URL stays in the dialog only
+		},
+		onError: (err) => toasts.error('Could not create the link', errorMessage(err)),
+		onSettled: () => queryClient.invalidateQueries({ queryKey: listenersKey })
+	}));
+
+	function askRegrant(l: Listener) {
+		regrantFor = l;
+		regrantOpen = true;
+	}
+
+	async function onRegrant() {
+		if (regrantFor) await regrant.mutateAsync(regrantFor.id).catch(() => {});
+	}
 
 	const revoke = createMutation(() => ({
 		mutationFn: (id: number) => listenersApi.revoke(id),
@@ -125,7 +165,32 @@
 									>
 										<History class="size-4" aria-hidden="true" /> History
 									</button>
-									{#if l.status !== 'revoked'}
+									{#if l.status === 'revoked'}
+										<button
+											type="button"
+											class="btn btn-secondary btn-sm"
+											onclick={() => askRegrant(l)}
+											disabled={regrant.isPending}
+											aria-label="Re-grant access to {l.email}"
+										>
+											<UserRoundCheck class="size-4" aria-hidden="true" /> Re-grant
+										</button>
+									{:else}
+										{#if l.status === 'invited'}
+											<button
+												type="button"
+												class="btn btn-secondary btn-sm"
+												onclick={() => getLink.mutate(l)}
+												disabled={getLink.isPending}
+												aria-label="Get an invite link for {l.email}"
+											>
+												{#if getLink.isPending && getLink.variables?.id === l.id}<LoaderCircle
+														class="size-4 animate-spin"
+														aria-hidden="true"
+													/>{:else}<Link class="size-4" aria-hidden="true" />{/if}
+												Get link
+											</button>
+										{/if}
 										{#if canResend(l)}
 											<button
 												type="button"
@@ -165,11 +230,23 @@
 	bind:open={confirmOpen}
 	title="Revoke access?"
 	message={target
-		? `${target.email} stops hearing audio within a minute and can't sign in to listen again. You can invite them again later.`
+		? `${target.email} stops hearing audio within a minute and can't sign in to listen again. You can re-grant access later.`
 		: ''}
 	confirmLabel="Revoke access"
 	danger
 	onconfirm={onRevoke}
 />
+
+<ConfirmDialog
+	bind:open={regrantOpen}
+	title="Re-grant access?"
+	message={regrantFor
+		? `${regrantFor.email} can listen again, with their old history. If they have no account any more, they get a new invitation email.`
+		: ''}
+	confirmLabel="Re-grant access"
+	onconfirm={onRegrant}
+/>
+
+<LinkDialog {created} email={createdFor} onclose={() => (created = null)} />
 
 <HistoryDialog bind:open={historyOpen} listener={historyFor} />

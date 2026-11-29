@@ -22,6 +22,11 @@
 	const pending = $derived(
 		!profile && (status === 'idle' || status === 'loading' || status === 'checking')
 	);
+	/** Failed: the menu opens again to say so. */
+	async function signOut() {
+		if (!(await listenAuth.signOut()) && listenAuth.profile) await show();
+	}
+
 	const label = $derived(profile?.name || profile?.email || 'Account');
 
 	async function signIn() {
@@ -124,6 +129,9 @@
 						{#if profile.name}<p class="truncate font-semibold">{profile.name}</p>{/if}
 						<p class="truncate text-sm text-ink-soft">{profile.email}</p>
 					</div>
+					{#if listenAuth.signOutError}
+						<p class="px-3 py-2 text-sm text-ink-soft" role="alert">{listenAuth.signOutError}</p>
+					{/if}
 					{#if status === 'allowed'}
 						<a role="menuitem" class="item" href={resolve('/listen')} onclick={() => close(false)}
 							>Listen along</a
@@ -146,11 +154,8 @@
 						class="item"
 						onclick={() => run(() => listenAuth.openUserProfile())}>Manage profile</button
 					>
-					<button
-						type="button"
-						role="menuitem"
-						class="item"
-						onclick={() => run(() => listenAuth.signOut())}>Sign out</button
+					<button type="button" role="menuitem" class="item" onclick={() => run(signOut)}
+						>Sign out</button
 					>
 				</div>
 			{/if}

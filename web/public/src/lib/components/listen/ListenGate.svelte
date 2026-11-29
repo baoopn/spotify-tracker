@@ -44,7 +44,17 @@
 	</p>
 {/snippet}
 
-{#if step === 'notice' && status !== 'signed-out'}
+{#if listenAuth.signOutError && !listenAuth.signingOut && signedIn && status !== 'error'}
+	<p class="chip label mb-6 [--chip:var(--spot-rose)]" role="alert">
+		{listenAuth.signOutError}
+	</p>
+{/if}
+
+{#if listenAuth.signingOut}
+	<section class="border-t border-ink pt-8" aria-busy="true">
+		<p class="label text-ink-soft" role="status">Signing out…</p>
+	</section>
+{:else if step === 'notice' && status !== 'signed-out'}
 	<!-- An invite link opened while signed in: Clerk only accepts it signed out. -->
 	<section class="border-t border-ink pt-8" aria-labelledby="listen-invite-h">
 		{@render chip("You're invited", '--spot-lilac')}

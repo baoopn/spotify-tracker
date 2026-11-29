@@ -119,6 +119,10 @@ class ListenAuth {
 	/** Listen along is on (null until /listen/config answered). */
 	enabled = $state<boolean | null>(null);
 	profile = $state<AccountProfile | null>(null);
+	/** Clerk is ending the session: nothing may act on its half-way state. */
+	signingOut = $state(false);
+	/** The last sign-out failed (still signed in). */
+	signOutError = $state<string | null>(null);
 
 	#configPromise: Promise<string | null> | null = null;
 	/** Sign in was started from the account menu: move on to /listen once allowed. */
@@ -127,6 +131,8 @@ class ListenAuth {
 	/** The last token Clerk gave us, for sends that cannot wait (page hide). */
 	#lastToken: string | null = null;
 	#clerkUserId: string | null = null;
+	/** Grows when the person changes or signs out: older access checks are void. */
+	#epoch = 0;
 
 	/** The signed-in email (also when the API said no). */
 	get email(): string | null {
@@ -210,6 +216,11 @@ class ListenAuth {
 
 	/** Retry after a boot or check error. */
 	retry(): Promise<void> {
+		// A failed sign-out left Clerk without its user: only a reload gets it back.
+		if (this.clerk && this.profile && !this.clerk.user) {
+			window.location.reload();
+			return Promise.resolve();
+		}
 		if (this.clerk) return this.refresh();
 		this.#initPromise = null;
 		this.error = null;
@@ -241,10 +252,13 @@ class ListenAuth {
 			this.#clerkUserId = clerk.user?.id ?? null;
 			this.#syncProfile();
 			clerk.addListener(({ user }) => {
+				// clerk-js drops its user before the session is really gone.
+				if (this.signingOut) return;
 				this.#syncProfile(); // also after profile edits (name, photo)
 				const id = user?.id ?? null;
 				if (id !== this.#clerkUserId) {
 					this.#clerkUserId = id;
+					this.#epoch++;
 					void this.refresh();
 				}
 			});
@@ -257,13 +271,16 @@ class ListenAuth {
 
 	/** Ask the API whether the current Clerk user may listen along. */
 	async refresh(): Promise<void> {
+		if (this.signingOut) return;
 		if (!this.clerk?.user || !this.clerk.session) {
 			this.me = null;
 			this.status = 'signed-out';
 			return;
 		}
 		if (this.status !== 'allowed') this.status = 'checking';
+		const epoch = this.#epoch;
 		const res = await this.#me();
+		if (epoch !== this.#epoch) return; // someone else now, or signed out
 		const moveOn = Date.now() < this.#afterSignInUntil;
 		this.#afterSignInUntil = 0;
 		if (res.ok) {
@@ -323,12 +340,46 @@ class ListenAuth {
 	async #dropSession(): Promise<void> {
 		this.me = null;
 		this.#lastToken = null;
-		try {
-			await this.clerk?.signOut({ redirectUrl: herePath() });
-		} catch {
-			// the sign-in form shows either way
+		if (await this.#endSession()) {
+			this.status = 'signed-out';
+		} else {
+			this.status = 'error';
+			this.error = 'Your session ended. Try again, or reload the page.';
 		}
-		this.status = 'signed-out';
+	}
+
+	/**
+	 * End the Clerk session; resolves once it is really gone (Clerk's forms
+	 * must not mount before that). False: it failed, and the session is back
+	 * if Clerk still has it.
+	 */
+	async #endSession(): Promise<boolean> {
+		const clerk = this.clerk;
+		if (!clerk) return true;
+		const sessionId = clerk.session?.id;
+		this.#epoch++;
+		this.signingOut = true;
+		let ok = true;
+		try {
+			// Sign-out stays on the current page (/ or /listen).
+			await clerk.signOut({ redirectUrl: herePath() });
+		} catch {
+			ok = false;
+			try {
+				if (!clerk.user && sessionId) await clerk.setActive({ session: sessionId });
+			} catch {
+				// retry() reloads the page
+			}
+		} finally {
+			this.signingOut = false;
+		}
+		if (ok) {
+			this.#clerkUserId = null;
+			this.profile = null;
+		} else if (clerk.user) {
+			this.#syncProfile();
+		}
+		return ok;
 	}
 
 	/** A Clerk session token; `fresh` skips Clerk's token cache. */
@@ -353,13 +404,27 @@ class ListenAuth {
 		return this.getToken().then(fn);
 	}
 
-	async signOut(): Promise<void> {
+	/** False when it failed: still signed in, with signOutError set. */
+	async signOut(): Promise<boolean> {
+		if (this.signingOut) return false;
+		const { status, me } = this;
+		this.signOutError = null;
 		this.me = null;
-		this.profile = null;
-		this.#lastToken = null;
-		// Sign-out stays on the current page (/ or /listen).
-		if (this.clerk) await this.clerk.signOut({ redirectUrl: herePath() });
-		this.status = 'signed-out';
+		this.status = 'checking';
+		if (await this.#endSession()) {
+			this.#lastToken = null;
+			this.status = 'signed-out';
+			return true;
+		}
+		this.signOutError = "Couldn't sign out. Try again.";
+		if (this.clerk?.user) {
+			this.me = me;
+			this.status = status;
+		} else {
+			this.status = 'error';
+			this.error = this.signOutError;
+		}
+		return false;
 	}
 }
 

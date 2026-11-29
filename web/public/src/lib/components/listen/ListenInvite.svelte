@@ -91,6 +91,7 @@
 		<TurnstileCheck
 			bind:this={check}
 			{siteKey}
+			action="listen-claim"
 			bind:token
 			error={checkError}
 			onsolve={() => {

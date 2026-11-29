@@ -1,7 +1,7 @@
 <script lang="ts">
 	import {
-		TURNSTILE_ACTION,
 		loadTurnstile,
+		type TurnstileAction,
 		type TurnstileApi,
 		type TurnstileTheme
 	} from '#lib/account/turnstile.js';
@@ -9,11 +9,13 @@
 
 	let {
 		siteKey,
+		action,
 		token = $bindable(null),
 		error = null,
 		onsolve
 	}: {
 		siteKey: string;
+		action: TurnstileAction;
 		/** The solved check, null until there is one. */
 		token?: string | null;
 		/** What the server said about the last token. */
@@ -27,7 +29,7 @@
 	let widget: { api: TurnstileApi; id: string } | null = null;
 
 	/** Re-created for a new key or theme, and by Try again (the widget cannot change its theme). */
-	function turnstile(key: string, look: TurnstileTheme) {
+	function turnstile(key: string, name: TurnstileAction, look: TurnstileTheme) {
 		return (node: HTMLDivElement) => {
 			let gone = false;
 			loadTurnstile()
@@ -37,7 +39,7 @@
 						sitekey: key,
 						theme: look,
 						size: 'flexible',
-						action: TURNSTILE_ACTION,
+						action: name,
 						callback: (t) => {
 							token = t;
 							loadError = null;
@@ -76,7 +78,7 @@
 
 <div class="mt-4">
 	{#key attempt}
-		<div {@attach turnstile(siteKey, theme.resolved)} class="min-h-[65px]"></div>
+		<div {@attach turnstile(siteKey, action, theme.resolved)} class="min-h-[65px]"></div>
 	{/key}
 	{#if loadError}
 		<p class="err" role="alert">{loadError}</p>

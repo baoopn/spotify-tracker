@@ -3,8 +3,8 @@
 
 const SCRIPT_URL = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
 
-/** The server checks this name: it must match TurnstileAction in internal/listen. */
-export const TURNSTILE_ACTION = 'listen';
+/** The widget's name for its form; the server checks it. */
+export type TurnstileAction = 'listen-request' | 'listen-claim';
 
 export type TurnstileTheme = 'light' | 'dark';
 

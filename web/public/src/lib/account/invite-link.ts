@@ -64,9 +64,19 @@ export function claimProblem(
 	}
 	if (status === 429) return { kind: 'form', text: 'Too many tries. Try again later.' };
 	if (status === 503) {
-		return code === 'turnstile_unavailable'
-			? { kind: 'check', text: "The security check can't be verified right now. Try again soon." }
-			: { kind: 'form', text: "Invites can't be accepted right now. Try again soon." };
+		if (code === 'turnstile_unavailable') {
+			return {
+				kind: 'check',
+				text: "The security check can't be verified right now. Try again soon."
+			};
+		}
+		if (code === 'clerk_unavailable') {
+			return {
+				kind: 'form',
+				text: 'Sign-in is down right now. Try again soon with the same email.'
+			};
+		}
+		return { kind: 'form', text: "Invites can't be accepted right now. Try again soon." };
 	}
 	if (status === 422) {
 		if (fields.email) return { kind: 'email', text: 'Enter a valid email address.' };

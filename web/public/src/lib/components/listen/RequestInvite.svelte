@@ -177,6 +177,7 @@
 				<TurnstileCheck
 					bind:this={check}
 					{siteKey}
+					action="listen-request"
 					bind:token
 					error={fields.turnstile}
 					onsolve={() => delete fields.turnstile}

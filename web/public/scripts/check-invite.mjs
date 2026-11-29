@@ -128,6 +128,7 @@ assert.equal(signInTarget('/sign-in', '?redirect_url=%2F'), '/sign-in?redirect_u
 	assert.equal(kind(422, 'validation', { token: 'x' }), 'form');
 	assert.equal(kind(503, 'turnstile_unavailable'), 'check');
 	assert.equal(kind(503, 'listen_unavailable'), 'form');
+	assert.match(claimProblem(503, 'clerk_unavailable', '').text, /same email/);
 	assert.equal(kind(429, 'rate_limited'), 'form');
 	assert.equal(kind(404, 'listen_disabled'), 'form');
 	assert.equal(claimProblem(0, 'network', 'No network.').text, 'No network.');

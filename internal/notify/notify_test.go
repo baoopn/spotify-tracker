@@ -140,6 +140,7 @@ type fakeSMTP struct {
 
 	mu   sync.Mutex
 	cmds []string
+	mail string // the MAIL line
 	data string
 	done chan struct{}
 }
@@ -193,6 +194,9 @@ func (f *fakeSMTP) serve() {
 		verb := strings.ToUpper(strings.Fields(line + " x")[0])
 		f.mu.Lock()
 		f.cmds = append(f.cmds, verb)
+		if verb == "MAIL" {
+			f.mail = line
+		}
 		f.mu.Unlock()
 		switch verb {
 		case "EHLO":
@@ -332,5 +336,30 @@ func TestSendDeadlineAndUsable(t *testing.T) {
 	cfg.From = ""
 	if n.Usable(context.Background()) {
 		t.Error("usable without a sender")
+	}
+}
+
+// MAIL FROM is the bare address; the From header keeps the display name.
+func TestSendFromDisplayName(t *testing.T) {
+	for from, want := range map[string]string{
+		"Listening <a@example.com>":  "<a@example.com>",
+		`"Listening, Inc" <a@x.io>`:  "<a@x.io>",
+		"a@example.com":              "<a@example.com>",
+		"not an address (as it was)": "<not an address (as it was)>",
+	} {
+		f := newFakeSMTP(t, false)
+		cfg := SMTPConfig{Host: "127.0.0.1", Port: f.port(), From: from}
+		n := New(func(context.Context) (SMTPConfig, error) { return cfg, nil }, nil, Brand{}, nil)
+		if err := n.Send(context.Background(), []string{"b@example.com"}, Email{Subject: "s"}); err != nil {
+			t.Fatalf("%s: %v", from, err)
+		}
+		<-f.done
+		// net/smtp may add ESMTP parameters after the address.
+		if !strings.HasPrefix(f.mail, "MAIL FROM:"+want) {
+			t.Errorf("%s: %q", from, f.mail)
+		}
+		if !strings.HasPrefix(f.data, "From: "+from+"\n") {
+			t.Errorf("%s: header %.60q", from, f.data)
+		}
 	}
 }

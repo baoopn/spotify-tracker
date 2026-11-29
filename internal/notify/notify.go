@@ -9,6 +9,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"net/mail"
 	"net/smtp"
 	"strconv"
 	"strings"
@@ -183,6 +184,16 @@ func (n *Notifier) send(ctx context.Context, cfg SMTPConfig, e Email) error {
 	return deliver(ctx, cfg, msg)
 }
 
+// envelopeFrom is the bare address for MAIL FROM: From may be "Name <a@b>",
+// which only the From header may carry. A From that does not parse is used as
+// it is.
+func envelopeFrom(from string) string {
+	if a, err := mail.ParseAddress(from); err == nil {
+		return a.Address
+	}
+	return from
+}
+
 // smtpTimeout bounds one delivery, from dial to QUIT; dialTimeout bounds the
 // TCP connect. Variables so tests can shorten them.
 var (
@@ -240,7 +251,7 @@ func deliver(ctx context.Context, cfg SMTPConfig, msg []byte) error {
 			return err
 		}
 	}
-	if err := c.Mail(cfg.From); err != nil {
+	if err := c.Mail(envelopeFrom(cfg.From)); err != nil {
 		return err
 	}
 	for _, to := range cfg.To {

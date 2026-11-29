@@ -3,6 +3,8 @@
 	import { ExternalLink, LoaderCircle, RefreshCw } from '@lucide/svelte';
 	import Dialog from '#lib/components/Dialog.svelte';
 	import AlbumArt from '#lib/components/AlbumArt.svelte';
+	import AudioStatusBadge from '#lib/components/AudioStatusBadge.svelte';
+	import Badge from '#lib/components/Badge.svelte';
 	import EnrichmentBadge from '#lib/components/EnrichmentBadge.svelte';
 	import RelTime from '#lib/components/RelTime.svelte';
 	import Skeleton from '#lib/components/Skeleton.svelte';
@@ -10,8 +12,11 @@
 	import AudioFeatureBars from '#lib/components/charts/AudioFeatureBars.svelte';
 	import LyricsSection from './LyricsSection.svelte';
 	import { api, errorMessage } from '#lib/api.js';
+	import { statusIds } from '#lib/audioStatus.js';
+	import { audioStatusQuery } from '#lib/listenAudio.js';
 	import {
 		artistNames,
+		bytes,
 		copyrightLine,
 		dateTime,
 		duration,
@@ -30,6 +35,31 @@
 	const queryClient = useQueryClient();
 	// Enabled (and polled) only while the drawer is open.
 	const detail = createQuery(() => queries.track(trackId));
+
+	// The same answer as Overview and Player (it may check the bucket). Local
+	// files have no valid id, so the query stays idle for them.
+	const audio = createQuery(() => audioStatusQuery(statusIds([trackId])));
+	const file = $derived(
+		trackId && audio.data?.listen_enabled && audio.data.audio_configured
+			? audio.data.data[trackId]
+			: undefined
+	);
+	const fileInfo = $derived(
+		file?.available
+			? [file.ext && `.${file.ext}`, file.size_bytes != null && bytes(file.size_bytes)]
+					.filter(Boolean)
+					.join(' · ')
+			: ''
+	);
+
+	// The check may have recorded a new file: refresh the lists, once per track.
+	const foundId = $derived(file?.available ? trackId : null);
+	let refreshedFor: string | null = null;
+	$effect(() => {
+		if (!foundId || foundId === refreshedFor) return;
+		refreshedFor = foundId;
+		void queryClient.invalidateQueries({ queryKey: qk.tracks.lists });
+	});
 
 	const t = $derived(detail.data && detail.data.id === trackId ? detail.data : undefined);
 	const e = $derived(t?.enrichment ?? null);
@@ -101,10 +131,17 @@
 									t.album.release_date
 								)}{/if}
 						</p>{/if}
-					<div class="mt-2 flex flex-wrap gap-2">
+					<div class="mt-2 flex flex-wrap items-center gap-2">
 						<EnrichmentBadge status={e?.status ?? 'pending'} />
 						{#if t.explicit}<span class="chip">Explicit</span>{/if}
 						{#if t.album?.album_type}<span class="chip">{titleCase(t.album.album_type)}</span>{/if}
+						{#if file && !file.available && t.plays === 0}
+							<!-- The Missing tab lists played songs only, so there is nothing to link to. -->
+							<Badge tone="plain" dot={false}>No audio file</Badge>
+						{:else}
+							<AudioStatusBadge status={file} enabled />
+						{/if}
+						{#if fileInfo}<span class="text-xs text-muted">{fileInfo}</span>{/if}
 					</div>
 					{#if t.external_url}
 						<OutLink

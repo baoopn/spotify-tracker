@@ -1,5 +1,6 @@
 <script lang="ts">
-	import { ArrowDown, ArrowUp, FileAudio, Music, RotateCcw } from '@lucide/svelte';
+	import { ArrowDown, ArrowUp, Music, RotateCcw } from '@lucide/svelte';
+	import { resolve } from '$app/paths';
 	import { page } from '$app/state';
 	import PageHeader from '#lib/components/PageHeader.svelte';
 	import SearchInput from '#lib/components/SearchInput.svelte';
@@ -12,10 +13,12 @@
 	import ErrorState from '#lib/components/ErrorState.svelte';
 	import ConfirmDialog from '#lib/components/ConfirmDialog.svelte';
 	import Segmented from '#lib/components/Segmented.svelte';
+	import AudioCell from './AudioCell.svelte';
 	import TrackDrawer from './TrackDrawer.svelte';
 	import LyricsSearchResults from './LyricsSearchResults.svelte';
 	import { createMutation, createQuery, useQueryClient } from '@tanstack/svelte-query';
 	import { api, errorMessage } from '#lib/api.js';
+	import { rowAudio, type RowAudio } from '#lib/audioStatus.js';
 	import { num } from '#lib/format.js';
 	import { qk, queries } from '#lib/queries.js';
 	import { ManualRefetch } from '#lib/manual-refetch.svelte.js';
@@ -53,6 +56,13 @@
 		unsynced: 'Plain only (no timing)',
 		found: 'Found',
 		instrumental: 'Instrumental'
+	};
+
+	/** Added to the row button's label, which hides the cell's own text. */
+	const AUDIO_LABELS: Record<RowAudio, string> = {
+		has: 'has an audio file',
+		none: 'no audio file',
+		unknown: 'audio file not checked'
 	};
 
 	/** The lyrics chip of a row; muted text for states with no lyrics. */
@@ -93,13 +103,32 @@
 	// Dim/spin only for this (user-triggered) refetch, never for background polls.
 	const manual = new ManualRefetch(() => list.refetch());
 
+	// Absent before the first response and on an older API.
+	const audioState = $derived(list.data?.audio_state ?? 'ready');
+	// The select is hidden when audio is off, so its value must not filter the
+	// list. Clearing it is final, so this cannot loop.
+	$effect(() => {
+		if (audioState === 'off' && audio) {
+			audio = '';
+			offset = 0;
+		}
+	});
+
 	const emptyMessage = $derived.by(() => {
+		if (audio) {
+			const file = audioState === 'not_synced' ? 'a recorded audio file' : 'an audio file';
+			if (q || status || lyrics)
+				return `No tracks ${audio === 'has' ? 'with' : 'without'} ${file} match the other filters${q ? ' and search' : ''}. Try a different search or filter.`;
+			if (audio === 'has') return `No track has ${file} yet.`;
+			return audioState === 'not_synced'
+				? 'No track is without a recorded audio file.'
+				: 'Every track has an audio file.';
+		}
 		if (lyrics === 'missing' && !q && !status)
 			return 'Every track has lyrics, or is marked instrumental.';
 		if (lyrics)
 			return `No tracks match the lyrics filter “${LYRICS_OPTIONS[lyrics]}”. Try another filter or search.`;
-		if (audio === 'missing' && !q && !status && !lyrics) return 'Every track has an audio file.';
-		if (q || status || audio) return 'Try a different search or filter.';
+		if (q || status) return 'Try a different search or filter.';
 		return 'No tracks have been recorded yet.';
 	});
 
@@ -136,14 +165,18 @@
 		}
 	}
 
-	const columns: { key: TrackSort | null; label: string; cls?: string }[] = [
+	const allColumns: { key: TrackSort | null; label: string; cls?: string }[] = [
 		{ key: 'name', label: 'Track' },
 		{ key: 'plays', label: 'Plays', cls: 'w-24 text-right' },
 		{ key: 'last_played', label: 'Last played', cls: 'w-40' },
 		{ key: null, label: 'Enrichment', cls: 'w-36' },
 		{ key: null, label: 'Lyrics', cls: 'w-32' },
+		{ key: null, label: 'Audio', cls: 'hidden w-32 xl:table-cell' },
 		{ key: 'created', label: 'Added', cls: 'w-36' }
 	];
+	const columns = $derived(
+		audioState === 'off' ? allColumns.filter((c) => c.label !== 'Audio') : allColumns
+	);
 </script>
 
 <PageHeader
@@ -215,20 +248,30 @@
 				{/each}
 			</select>
 		</label>
-		<label class="flex items-center gap-2 text-sm text-muted">
-			Audio
-			<select
-				class="input w-auto"
-				bind:value={audio}
-				onchange={() => (offset = 0)}
-				aria-label="Filter by audio file"
-			>
-				<option value="">All</option>
-				{#each AUDIO_FILTERS as f (f)}
-					<option value={f}>{AUDIO_FILTER_LABELS[f]}</option>
-				{/each}
-			</select>
-		</label>
+		{#if audioState !== 'off'}
+			<label class="flex items-center gap-2 text-sm text-muted">
+				Audio
+				<select
+					class="input w-auto"
+					bind:value={audio}
+					onchange={() => (offset = 0)}
+					aria-label="Filter by audio file"
+				>
+					<option value="">All</option>
+					{#each AUDIO_FILTERS as f (f)}
+						<option value={f}>{AUDIO_FILTER_LABELS[f]}</option>
+					{/each}
+				</select>
+			</label>
+		{/if}
+		{#if audioState === 'not_synced'}
+			<p class="text-xs text-muted">
+				No complete audio file sync is known yet. See
+				<a href={resolve('listen-audio')} class="font-medium text-primary hover:underline"
+					>Audio files</a
+				>.
+			</p>
+		{/if}
 	{/if}
 </div>
 
@@ -297,12 +340,15 @@
 					<tbody>
 						{#each list.data.data as row (row.track.id)}
 							{@const ly = lyricsState(row)}
+							{@const file = rowAudio(row, audioState)}
 							<tr class="row-link" onclick={() => (selected = row.track.id)}>
 								<td class="max-w-0 min-w-64">
 									<button
 										type="button"
 										class="block w-full rounded-lg text-left"
-										aria-label="Show details for {row.track.name}"
+										aria-label="Show details for {row.track.name}{file
+											? `, ${AUDIO_LABELS[file]}`
+											: ''}"
 										onclick={(e) => {
 											e.stopPropagation();
 											selected = row.track.id;
@@ -310,13 +356,10 @@
 									>
 										<span class="flex min-w-0 items-center gap-2">
 											<span class="min-w-0 flex-1"><TrackCell track={row.track} /></span>
-											{#if row.has_audio}
-												<span
-													class="inline-flex shrink-0 items-center gap-1 rounded-full bg-spot-sky px-2 py-0.5 font-mono text-[0.6875rem] tracking-[0.06em] text-on-spot uppercase"
-													title="A listen-along audio file is uploaded"
+											{#if file}
+												<span class="inline-flex shrink-0 xl:hidden"
+													><AudioCell audio={file} /></span
 												>
-													<FileAudio class="size-3.5" aria-hidden="true" /> Audio
-												</span>
 											{/if}
 										</span>
 									</button>
@@ -331,6 +374,9 @@
 										<span class="text-xs whitespace-nowrap text-muted">{ly.label}</span>
 									{/if}
 								</td>
+								{#if file}
+									<td class="hidden xl:table-cell"><AudioCell audio={file} /></td>
+								{/if}
 								<td><RelTime value={row.created_at} /></td>
 							</tr>
 						{/each}

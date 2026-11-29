@@ -4,6 +4,7 @@
 
 import { keepPreviousData, queryOptions } from '@tanstack/svelte-query';
 import { ADMIN_API, request } from './api';
+import type { OffsetList, TrackRow } from './types';
 
 /** The track behind a file (null when the file's track is not in the catalog yet). */
 export type AudioTrack = {
@@ -56,6 +57,16 @@ export const AUDIO_FILTER_LABELS: Record<AudioFilter, string> = {
 	has: 'Has audio',
 	missing: 'No audio'
 };
+
+/**
+ * GET /admin/api/tracks `audio_state`: off = listen along or its storage is
+ * off; not_synced = no complete sync is known, so a false `has_audio` means
+ * "not checked"; ready = the record can be trusted.
+ */
+export type AudioState = 'off' | 'not_synced' | 'ready';
+
+/** GET /admin/api/tracks (no `audio_state` on an older API: read it as "ready"). */
+export type TracksList = OffsetList<TrackRow> & { audio_state?: AudioState };
 
 const BASE = `${ADMIN_API}/listen/audio`;
 type Signal = { signal?: AbortSignal };

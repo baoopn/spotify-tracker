@@ -20,7 +20,7 @@ export type ListenMe = {
 /**
  * Why there is no audio URL:
  * idle                  nothing is playing (or the snapshot is stale / past the end)
- * not_found             no file for this song
+ * not_found             no file for this song (yet); ask again in 60 s, it may be uploaded mid-song
  * storage_unconfigured  listen along is on, but S3 is not set up
  * unavailable           storage did not answer; try again in 30 s
  */

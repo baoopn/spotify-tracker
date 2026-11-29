@@ -12,6 +12,7 @@ import { goto } from '$app/navigation';
 import { ApiError, errorMessage } from '../api';
 import { fetchListenConfig, fetchListenMe } from './api';
 import { listenInvite } from './invite.svelte';
+import { accessEnd } from './sync.ts';
 import type { ListenMe } from './types';
 import {
 	LISTEN_PATH,
@@ -307,8 +308,8 @@ class ListenAuth {
 		}
 		const res = await this.#me();
 		if (res.ok) return 'ok';
-		if (res.err instanceof ApiError && res.err.status === 403) return 'forbidden';
-		if (res.err instanceof ApiError && res.err.status === 404) return 'disabled';
+		const end = res.err instanceof ApiError ? accessEnd(res.err) : null;
+		if (end) return end;
 		if (res.err instanceof ApiError && res.err.status === 401) {
 			await this.#dropSession();
 			return 'signed-out';

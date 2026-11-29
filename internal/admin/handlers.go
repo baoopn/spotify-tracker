@@ -677,13 +677,16 @@ func (a *API) tracks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "invalid_audio", "audio must be has or missing")
 		return
 	}
+	// Read before the rows: a sync in between must not pair "ready" with
+	// rows from before it.
+	audioState := a.audioState(r.Context())
 	rows, total, err := a.Store.AdminTrackList(r.Context(), store.TrackQuery{Search: q.Get("q"), Status: status, Lyrics: lyrics,
 		Audio: q.Get("audio"), Sort: q.Get("sort"), Order: q.Get("order"), Limit: limit, Offset: offset})
 	if err != nil {
 		a.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"data": rows, "total": total})
+	writeJSON(w, http.StatusOK, map[string]any{"data": rows, "total": total, "audio_state": audioState})
 }
 
 func (a *API) track(w http.ResponseWriter, r *http.Request) {

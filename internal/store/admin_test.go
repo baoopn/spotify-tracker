@@ -170,6 +170,61 @@ func TestAdminTracksLyricsFilter(t *testing.T) {
 	}
 }
 
+// The audio filter adds a fixed condition and no parameter, alone and next to
+// the status and lyrics filters; an unknown value adds nothing.
+func TestAdminTracksAudioFilter(t *testing.T) {
+	ctx := context.Background()
+	const cond = "EXISTS (SELECT 1 FROM track_audio au WHERE au.track_id = t.id)"
+	for filter, want := range map[string]string{AudioFilterHas: " AND " + cond, AudioFilterMissing: " AND NOT " + cond} {
+		db := &captureDB{}
+		_, _, _ = (&Queries{db: db}).AdminTrackList(ctx, TrackQuery{Audio: filter, Limit: 50})
+		if !strings.HasSuffix(db.sql, "WHERE true"+want) || len(db.args) != 0 {
+			t.Errorf("%s: unexpected query (args %v):\n%s", filter, db.args, db.sql)
+		}
+		db = &captureDB{}
+		_, _, _ = (&Queries{db: db}).AdminTrackList(ctx, TrackQuery{Audio: filter, Status: "enriched",
+			Lyrics: LyricsFilterFound, Limit: 50})
+		if !strings.HasSuffix(db.sql, "AND (l.status = 'found')"+want) || len(db.args) != 1 {
+			t.Errorf("%s combined: unexpected query (args %v):\n%s", filter, db.args, db.sql)
+		}
+	}
+	for _, f := range []string{"", "bogus"} {
+		db := &captureDB{}
+		_, _, _ = (&Queries{db: db}).AdminTrackList(ctx, TrackQuery{Audio: f, Limit: 50})
+		if strings.Contains(db.sql, "track_audio") || len(db.args) != 0 {
+			t.Errorf("%q changed the query: %s %v", f, db.sql, db.args)
+		}
+	}
+	for f, want := range map[string]bool{"": true, "has": true, "missing": true, "HAS": false, "none": false, "has;": false} {
+		if ValidAudioFilter(f) != want {
+			t.Errorf("ValidAudioFilter(%q) = %v", f, !want)
+		}
+	}
+}
+
+// The Missing tab and the storage stats use the same condition as has_audio.
+func TestAudioConditionShared(t *testing.T) {
+	ctx := context.Background()
+	for name, c := range map[string]struct {
+		run  func(q *Queries) error
+		cols []string
+	}{
+		"missing": {func(q *Queries) error { _, _, err := q.MissingAudio(ctx, "", 50, 0); return err }, []string{"h.track_id"}},
+		"stats": {func(q *Queries) error { _, err := q.ListenStorageStats(ctx); return err },
+			[]string{"h.track_id", "p.track_id"}},
+	} {
+		db := &captureDB{}
+		if err := c.run(&Queries{db: db}); !errors.Is(err, errCaptured) {
+			t.Fatalf("%s: err = %v", name, err)
+		}
+		for _, col := range c.cols {
+			if !strings.Contains(db.sql, hasAudioFile(col)) {
+				t.Errorf("%s: sql lacks the condition on %s:\n%s", name, col, db.sql)
+			}
+		}
+	}
+}
+
 // The overview's missing-lyrics count uses the same condition as the tracks
 // filter.
 func TestLyricsMissingCountSharesFilter(t *testing.T) {

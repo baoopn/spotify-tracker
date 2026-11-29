@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -105,6 +106,52 @@ func TestAudioFilesRoute(t *testing.T) {
 	_ = json.Unmarshal(out["summary"], &sum)
 	if sum["last_sync_at"] != nil || sum["last_error"] != nil || sum["sync_interval_s"] != float64(0) {
 		t.Errorf("no storage summary = %v", sum)
+	}
+}
+
+func TestAudioState(t *testing.T) {
+	at := time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
+	synced := func(files int, lastErr string) *fakeSyncer {
+		return &fakeSyncer{status: &listen.SyncStatus{LastSyncAt: &at, Files: files, LastError: lastErr}}
+	}
+	on := ListenInfo{Enabled: true, AudioConfigured: true}
+	for _, c := range []struct {
+		name string
+		cfg  ListenInfo
+		sync AudioSyncer
+		want string
+	}{
+		{"listen along off", ListenInfo{AudioConfigured: true}, synced(3, ""), "off"},
+		{"storage off", ListenInfo{Enabled: true}, synced(3, ""), "off"},
+		{"no syncer", on, nil, "off"},
+		{"never synced or Redis down", on, &fakeSyncer{}, "not_synced"},
+		{"first sync failed", on, synced(0, "storage answered 403"), "not_synced"},
+		{"synced", on, synced(3, ""), "ready"},
+		{"synced an empty bucket", on, synced(0, ""), "ready"},
+		{"failed after a good sync", on, synced(3, "storage answered 403"), "ready"},
+	} {
+		api := &API{Deps: Deps{Listen: c.cfg, AudioSync: c.sync}}
+		if got := api.audioState(t.Context()); got != c.want {
+			t.Errorf("%s = %q, want %q", c.name, got, c.want)
+		}
+	}
+}
+
+// Unknown audio filters are refused before the store is asked, also through
+// the MCP handler.
+func TestTracksAudioFilterInvalid(t *testing.T) {
+	h := ReadOnlyHandler(lyricsAPI(&fakeLyrics{}))
+	for _, v := range []string{"none", "HAS", "true", "missing%3B"} {
+		rec := getLyrics(h, "/tracks?audio="+v)
+		if rec.Code != http.StatusBadRequest || lyricsErrCode(rec) != "invalid_audio" {
+			t.Errorf("audio=%s = %d %s", v, rec.Code, lyricsErrCode(rec))
+		}
+	}
+	// The status and lyrics checks still run first.
+	for q, want := range map[string]string{"status=x&audio=none": "invalid_status", "lyrics=x&audio=none": "invalid_lyrics"} {
+		if rec := getLyrics(h, "/tracks?"+q); lyricsErrCode(rec) != want {
+			t.Errorf("%s = %s, want %s", q, lyricsErrCode(rec), want)
+		}
 	}
 }
 

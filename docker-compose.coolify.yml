@@ -33,9 +33,12 @@
 # Coolify's Traefik proxy routes it to port 8080 and handles TLS.
 #
 # Do not add custom networks or published ports: Coolify manages networking.
+# Every service caps its container logs (3 files of 10 MB); repeat the logging
+# line on a new service.
 
 services:
   postgres:
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
     image: postgres:17-alpine
     environment:
       - POSTGRES_USER=${SERVICE_USER_POSTGRES}
@@ -51,6 +54,7 @@ services:
       retries: 10
 
   redis:
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
     image: redis:7.4-alpine
     # The password goes into a 0600 config file, never into argv (visible in
     # ps on the host). The image entrypoint still drops to the redis user.
@@ -78,6 +82,7 @@ services:
       retries: 10
 
   api:
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
     build:
       context: .
       dockerfile: deploy/docker/Dockerfile
@@ -214,6 +219,7 @@ services:
       retries: 5
 
   poller:
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
     image: spotify-tracker-app:latest
     command: ["/usr/local/bin/poller"]
     read_only: true
@@ -247,6 +253,7 @@ services:
       retries: 3
 
   enricher:
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
     image: spotify-tracker-app:latest
     command: ["/usr/local/bin/enricher"]
     read_only: true
@@ -283,6 +290,7 @@ services:
   # Encrypted off-site Postgres backups (docs/backup.md). Idles with a WARN
   # until BACKUP_AGE_RECIPIENT and a destination are set.
   backup:
+    logging: { driver: json-file, options: { max-size: "10m", max-file: "3" } }
     build:
       context: .
       dockerfile: deploy/backup/Dockerfile

@@ -1,6 +1,7 @@
 package notify
 
 import (
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"io"
@@ -235,7 +236,7 @@ func (f *fakeSMTP) serve() {
 func TestDeliverStartTLSAndAuth(t *testing.T) {
 	f := newFakeSMTP(t, true)
 	cfg := SMTPConfig{Host: "127.0.0.1", Port: f.port(), User: "u", Password: "p", From: "a@example.com", To: []string{"b@example.com"}}
-	if err := deliver(cfg, []byte("Subject: hi\r\n\r\nbody\r\n")); err != nil {
+	if err := deliver(context.Background(), cfg, []byte("Subject: hi\r\n\r\nbody\r\n")); err != nil {
 		t.Fatalf("deliver: %v", err)
 	}
 	<-f.done
@@ -251,7 +252,7 @@ func TestDeliverStartTLSAndAuth(t *testing.T) {
 func TestDeliverAuthRequiredButNotAdvertised(t *testing.T) {
 	f := newFakeSMTP(t, false)
 	cfg := SMTPConfig{Host: "127.0.0.1", Port: f.port(), User: "u", Password: "p", From: "a@example.com", To: []string{"b@example.com"}}
-	err := deliver(cfg, []byte("x\r\n"))
+	err := deliver(context.Background(), cfg, []byte("x\r\n"))
 	if err == nil || !strings.Contains(err.Error(), "AUTH") {
 		t.Fatalf("err = %v, want an AUTH error", err)
 	}
@@ -263,7 +264,7 @@ func TestDeliverAuthRequiredButNotAdvertised(t *testing.T) {
 func TestDeliverWithoutAuth(t *testing.T) {
 	f := newFakeSMTP(t, false)
 	cfg := SMTPConfig{Host: "127.0.0.1", Port: f.port(), From: "a@example.com", To: []string{"b@example.com"}}
-	if err := deliver(cfg, []byte("x\r\n")); err != nil {
+	if err := deliver(context.Background(), cfg, []byte("x\r\n")); err != nil {
 		t.Fatalf("deliver: %v", err)
 	}
 	<-f.done
@@ -295,7 +296,7 @@ func TestDeliverDeadline(t *testing.T) {
 	cfg := SMTPConfig{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, From: "a@example.com", To: []string{"b@example.com"}}
 	start := time.Now()
 	errc := make(chan error, 1)
-	go func() { errc <- deliver(cfg, []byte("x\r\n")) }()
+	go func() { errc <- deliver(context.Background(), cfg, []byte("x\r\n")) }()
 	select {
 	case err := <-errc:
 		if err == nil {
@@ -306,5 +307,30 @@ func TestDeliverDeadline(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("deliver did not return from a silent server")
+	}
+}
+
+// The caller's deadline bounds a delivery too, and sending to given
+// recipients needs no alert recipients.
+func TestSendDeadlineAndUsable(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }() // never answers
+	cfg := SMTPConfig{Host: "127.0.0.1", Port: ln.Addr().(*net.TCPAddr).Port, From: "a@example.com"}
+	n := New(func(context.Context) (SMTPConfig, error) { return cfg, nil }, nil, Brand{}, nil)
+	if !n.Usable(context.Background()) || n.Configured(context.Background()) {
+		t.Error("host and from are enough for given recipients, not for alerts")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if err := n.Send(ctx, []string{"b@example.com"}, Email{Subject: "s"}); err == nil || time.Since(start) > 5*time.Second {
+		t.Errorf("send = %v after %s", err, time.Since(start))
+	}
+	cfg.From = ""
+	if n.Usable(context.Background()) {
+		t.Error("usable without a sender")
 	}
 }

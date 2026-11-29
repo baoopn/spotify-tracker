@@ -6,18 +6,18 @@
 	import { listenAuth } from '#lib/listen/auth.svelte.js';
 	import { browser } from '$app/env';
 	import { page } from '$app/state';
-	import { replaceState } from '$app/navigation';
+	import { goto } from '$app/navigation';
 	import {
-		hasClerkParams,
 		hasInviteTicket,
 		inviteMode,
-		stripClerkParams
+		stripClerkParams,
+		ticketStep
 	} from '#lib/account/invite.js';
 
 	let { children }: { children: Snippet } = $props();
 
 	const status = $derived(listenAuth.status);
-	// page.url follows goto and replaceState, so these update without a reload.
+	// page.url follows goto (Kit 3 shallow updates leave it alone), so these update without a reload.
 	// Not during prerender: the static shell has no query string.
 	const search = $derived(browser ? page.url.search : '');
 	const mode = $derived(inviteMode(search));
@@ -28,14 +28,12 @@
 	function stripInvite() {
 		const u = page.url;
 		// eslint-disable-next-line svelte/no-navigation-without-resolve -- same page, params stripped
-		replaceState(stripClerkParams(u.pathname, u.search, u.hash), {});
+		void goto(stripClerkParams(u.pathname, u.search, u.hash), { replace: true, reset: false });
 	}
 
-	// Signed in on this page (the sign-up or sign-in just finished): strip the
-	// params. An invite opened while already signed in keeps them for the notice.
-	const justSignedIn = $derived(listenAuth.everSignedOut && signedIn && hasClerkParams(search));
+	const step = $derived(ticketStep(search, { signedIn, everSignedOut: listenAuth.everSignedOut }));
 	$effect(() => {
-		if (justSignedIn) stripInvite();
+		if (step === 'strip') stripInvite();
 	});
 </script>
 
@@ -46,7 +44,7 @@
 	</p>
 {/snippet}
 
-{#if ticket && signedIn && status !== 'signed-out' && !listenAuth.everSignedOut}
+{#if step === 'notice' && status !== 'signed-out'}
 	<!-- An invite link opened while signed in: Clerk only accepts it signed out. -->
 	<section class="border-t border-ink pt-8" aria-labelledby="listen-invite-h">
 		{@render chip("You're invited", '--spot-lilac')}
@@ -84,19 +82,24 @@
 		aria-labelledby="listen-signin-h"
 	>
 		<div class="max-w-md">
-			{@render chip(mode === 'sign_up' ? "You're invited" : 'Invite only', '--spot-lilac')}
+			{@render chip(
+				mode === 'sign_up' || mode === 'sign_in' ? "You're invited" : 'Invite only',
+				'--spot-lilac'
+			)}
 			<h2
 				id="listen-signin-h"
 				class="mt-5 font-display text-4xl leading-[1.05] font-semibold tracking-[-0.02em] sm:text-5xl"
 			>
 				Hear what Bao hears
 			</h2>
-			{#if mode === 'used'}
+			{#if mode === 'complete'}
 				<p class="chip label mt-4 [--chip:var(--spot-butter)]" role="status">
 					<span class="size-1.5 rounded-full bg-ink" aria-hidden="true"></span>
 					Invite used
 				</p>
 				<p class="mt-2 text-ink-soft">This invite was already used. Sign in instead.</p>
+			{:else if mode === 'sign_in'}
+				<p class="mt-3 text-ink-soft">You may already have an account. Sign in to accept.</p>
 			{/if}
 			<p class="mt-3 flex items-center gap-2 text-ink-soft">
 				<BrandIcon name="headphones" class="size-5 shrink-0" />

@@ -24,8 +24,8 @@ import (
 // publicSiteOptions configures the public page: its CSP also allows the
 // Spotify embed player used for the top playlists, and the live footer credit
 // (fetched from baoopn.com, logo served from media.baoopn.com). With listen
-// along on, / and /listen also allow Clerk (the account menu signs people in
-// on both), and /listen the audio bucket too.
+// along on, /, /sign-in and /listen also allow Clerk (the account menu, the
+// embedded sign-in), and /listen the audio bucket too.
 func publicSiteOptions(cfg config.API) staticsite.Options {
 	opts := staticsite.Options{
 		ExtraCSP: map[string]string{
@@ -49,7 +49,7 @@ func publicSiteOptions(cfg config.API) staticsite.Options {
 		if origin := cfg.Listen.Origin(); origin != "" {
 			listenPage["media-src"] = origin // audio plays on /listen only
 		}
-		opts.PageCSP = map[string]map[string]string{"listen.html": listenPage, "index.html": clerkPage()}
+		opts.PageCSP = map[string]map[string]string{"listen.html": listenPage, "index.html": clerkPage(), "sign-in.html": clerkPage()}
 	}
 	return opts
 }

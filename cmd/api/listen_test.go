@@ -47,13 +47,14 @@ func TestListenPageCSP(t *testing.T) {
 	}
 }
 
-// / gets the Clerk sources (the account menu) only when listen along and
+// / and /sign-in get the Clerk sources only when listen along and
 // Clerk are on, never the audio bucket; /listen is unchanged.
 func TestIndexPageCSP(t *testing.T) {
 	site := func(cfg config.API) *staticsite.Site {
 		return staticsite.New(fstest.MapFS{
-			"index.html":  {Data: []byte("<script>home()</script>")},
-			"listen.html": {Data: []byte("<script>listen()</script>")},
+			"index.html":   {Data: []byte("<script>home()</script>")},
+			"listen.html":  {Data: []byte("<script>listen()</script>")},
+			"sign-in.html": {Data: []byte("<script>signIn()</script>")},
 		}, publicSiteOptions(cfg))
 	}
 	csp := func(s *staticsite.Site, path string) map[string]string {
@@ -79,12 +80,21 @@ func TestIndexPageCSP(t *testing.T) {
 		t.Errorf("/ = %v", home)
 	}
 	// Clerk's protection hosts, on / and /listen alike.
-	for _, page := range []string{"/", "/listen"} {
+	for _, page := range []string{"/", "/listen", "/sign-in"} {
 		got := csp(on, page)
 		if !strings.Contains(got["script-src"], "https://*.protect.clerk.com") || !strings.Contains(got["frame-src"], "https://*.protect.clerk.com") ||
 			!strings.Contains(got["connect-src"], "https://*.protect.clerk.com:*") {
 			t.Errorf("%s protect hosts = %v", page, got)
 		}
+	}
+	signIn := csp(on, "/sign-in")
+	for _, d := range []string{"connect-src", "frame-src", "img-src", "media-src", "frame-ancestors"} {
+		if signIn[d] != home[d] {
+			t.Errorf("/sign-in %s = %q, want the sources of /: %q", d, signIn[d], home[d])
+		}
+	}
+	if !strings.Contains(signIn["script-src"], "https://clerk.example.com") || strings.Contains(fmt.Sprint(signIn), "s3.example.com") {
+		t.Errorf("/sign-in = %v", signIn)
 	}
 	listen := csp(on, "/listen")
 	if listen["media-src"] != "'self' https://s3.example.com" || !strings.Contains(listen["script-src"], "https://clerk.example.com") {
@@ -93,8 +103,10 @@ func TestIndexPageCSP(t *testing.T) {
 
 	for name, cfg := range map[string]config.API{"listen off": func() config.API { c := listenCfg(); c.Listen.Enabled = false; return c }(),
 		"no clerk": func() config.API { c := listenCfg(); c.Admin = config.Admin{}; return c }()} {
-		if got := csp(site(cfg), "/"); strings.Contains(got["script-src"], "clerk") || strings.Contains(got["img-src"], "img.clerk.com") {
-			t.Errorf("%s: / = %v", name, got)
+		for _, page := range []string{"/", "/sign-in"} {
+			if got := csp(site(cfg), page); strings.Contains(fmt.Sprint(got), "clerk") {
+				t.Errorf("%s: %s = %v", name, page, got)
+			}
 		}
 	}
 }

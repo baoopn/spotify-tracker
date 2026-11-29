@@ -80,7 +80,8 @@ type AccountSweeper struct {
 }
 
 // NewAccountSweeper builds a sweeper. enabled is
-// LISTEN_DELETE_UNUSED_ACCOUNTS: when false nothing is ever deleted.
+// LISTEN_DELETE_UNUSED_ACCOUNTS: when false (the default) nothing is read,
+// marked or deleted.
 func NewAccountSweeper(db accountStore, rdb *redis.Client, clerk accountDirectory, enabled bool, log *slog.Logger) *AccountSweeper {
 	return &AccountSweeper{db: db, clerk: clerk, kv: redisSyncKV{rdb}, on: enabled, log: log, settle: unusedSettle}
 }

@@ -457,7 +457,8 @@ plus the usual `listener.invited`), `listener.request_dismissed` (`id`,
 `clerk_cleanup`), `listener.regranted` (`id`, `email`), `listener.link_created`
 and `listener.link_cancelled` (`id`, `label`, `listener_id`),
 `listener.unused_account_deleting` and `listener.unused_account_deleted`
-(`clerk_user_id`, `email`; actor `system`),
+(`clerk_user_id`, `email`; actor `system`; only with
+`LISTEN_DELETE_UNUSED_ACCOUNTS=true`),
 `listener.link_claimed` (`id`, `listener_id`; the actor is the claimed,
 unproven email), `settings.invite_email.updated` (`subject`),
 `settings.invite_email.reset`, `settings.invite_email.tested` (`ok`),

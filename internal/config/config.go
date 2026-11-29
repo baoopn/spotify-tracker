@@ -475,10 +475,6 @@ func (a *API) validate() error {
 			return err
 		}
 	}
-	// Off by default in development: deleting accounts must be asked for there.
-	if _, set := os.LookupEnv("LISTEN_DELETE_UNUSED_ACCOUNTS"); !set && a.IsDevelopment() {
-		a.Listen.DeleteUnusedAccounts = false
-	}
 	// An empty BRAND_API_URL disables the brand API, so the default applies
 	// only when the variable is not set at all.
 	if _, set := os.LookupEnv("BRAND_API_URL"); !set {

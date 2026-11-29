@@ -10,6 +10,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/caarlos0/env/v11"
+
+	"github.com/baoopn/spotify-tracker/internal/config"
 	"github.com/baoopn/spotify-tracker/internal/platform/redisx"
 	"github.com/baoopn/spotify-tracker/internal/store"
 )
@@ -187,6 +190,40 @@ func TestSweepCap(t *testing.T) {
 	h.s.Run(context.Background())
 	if len(h.cl.deleted) != UnusedAccountsPerRun || UnusedAccountsPerRun != 20 {
 		t.Errorf("deleted %d", len(h.cl.deleted))
+	}
+}
+
+// With the default settings nothing is deleted: no DELETE, no intent, not even
+// a look at Clerk, also with deletes an earlier run left open. Claims still
+// record the accounts they make. Turned on, the same setup deletes.
+func TestSweepIsOffByDefault(t *testing.T) {
+	t.Setenv("LISTEN_DELETE_UNUSED_ACCOUNTS", "")
+	var cfg config.Listen
+	if err := env.Parse(&cfg); err != nil {
+		t.Fatal(err)
+	}
+	for _, on := range []bool{cfg.DeleteUnusedAccounts, true} {
+		h := newSweep("a")
+		h.db.intents["left"] = true
+		s := NewAccountSweeper(h.db, nil, h.cl, on, h.s.log)
+		s.kv, s.settle = h.kv, time.Millisecond
+		s.Run(context.Background())
+		if on {
+			if strings.Join(h.cl.deleted, ",") != "a" || strings.Join(h.db.calls, ",") != "resolve left,intent a" {
+				t.Errorf("on: deleted %v, calls %v", h.cl.deleted, h.db.calls)
+			}
+			continue
+		}
+		if len(h.cl.deleted)+len(h.cl.inspected)+len(h.db.calls)+len(h.db.verdicts)+len(h.db.touched)+h.db.marks != 0 || h.kv.ttl != 0 {
+			t.Errorf("off: deleted %v, inspected %v, calls %v", h.cl.deleted, h.cl.inspected, h.db.calls)
+		}
+	}
+	if cfg.DeleteUnusedAccounts {
+		t.Error("deleting is on by default")
+	}
+	c := newTestLinks(t)
+	if err := c.l.Claim(context.Background(), c.in); err != nil || len(c.db.recorded) != 1 {
+		t.Errorf("claim = %v, recorded %v", err, c.db.recorded)
 	}
 }
 

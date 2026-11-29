@@ -109,10 +109,10 @@ use Coolify's rollback to redeploy an earlier deployment. Re-running an older
    be checked for this site. A refused secret answers 503
    `turnstile_unavailable` and is logged with Cloudflare's error code.
 9. **Unused Clerk accounts (with `LISTEN_ENABLED=true`).** Claiming an invite
-   link can create a Clerk account; the API deletes the ones nobody used, at
-   most 20 a day (off by default in development and in `docker-compose.yml`).
-   Set `LISTEN_DELETE_UNUSED_ACCOUNTS=false` to only record
-   them.
+   link can create a Clerk account. The API records these; it deletes the ones
+   nobody used, at most 20 a day, only with `LISTEN_DELETE_UNUSED_ACCOUNTS=true`
+   (off by default). Deleting has not run against a real Clerk instance yet, so
+   watch the log and the audit log after turning it on.
 10. Copy the resource UUID into the GitHub variable `COOLIFY_RESOURCE_UUID`.
    From now on every push to `main` deploys automatically.
 

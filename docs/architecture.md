@@ -1027,7 +1027,10 @@ an addition. Links live in `listener_links`.
   its link is not accepted.
 
 **Unused accounts.** A claim can leave a Clerk account nobody uses (a typo, a
-link that ended). The daily prune deletes those, and fails closed, because the
+link that ended). Each is recorded. With `LISTEN_DELETE_UNUSED_ACCOUNTS=true`
+(opt in, off by default everywhere) the daily prune deletes them. This has been
+tested with stand-ins only: it has not run against a real Clerk instance yet.
+With it off, nothing is read or deleted in Clerk. It fails closed, because the
 Clerk instance may serve other apps:
 
 - Only accounts our own create call made are ever considered
@@ -1070,8 +1073,6 @@ Clerk instance may serve other apps:
   leaves the account for later (others are tried first), and three in a row
   end the run. An account that Clerk no longer has counts as done.
 - Each deletion is audited (`listener.unused_account_deleted`).
-- `LISTEN_DELETE_UNUSED_ACCOUNTS=false` turns deleting off (the default in
-  development and in `docker-compose.yml`); accounts are still recorded.
 
 **Invite email.** The admin edits the invite email (subject, heading, message
 and button; plain text with `{email}` and `{site}`), stored in `settings`. An
@@ -1328,10 +1329,11 @@ against the API origin) and its content type fits the slot (svg, png or ico).
   with one generic answer. Anyone with a link can learn whether an email is
   usable with it, for at most 5 emails. Only the token's hash is stored; the
   token is never logged or audited.
-- Unused Clerk accounts of claims are deleted automatically. Only accounts our
+- Unused Clerk accounts of claims are only recorded, unless
+  `LISTEN_DELETE_UNUSED_ACCOUNTS=true` (opt in, not yet run against a real
+  Clerk instance) lets the daily prune delete them. Then only accounts our
   own create call made are considered, and any doubt (a sign-in, a session, any
   metadata, another identifier, an unreadable field, an error) keeps them.
-  `LISTEN_DELETE_UNUSED_ACCOUNTS=false` turns it off.
 - Listening now stores no IP address: only the country from Cloudflare, the
   device and browser family from the User-Agent, and the listener's email and
   state, in Redis for 90 s.

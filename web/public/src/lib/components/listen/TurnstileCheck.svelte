@@ -46,7 +46,12 @@
 							onsolve?.();
 						},
 						'expired-callback': () => reset(),
-						'error-callback': () => (token = null),
+						// Turnstile retries by itself; a later solve clears the message.
+						'error-callback': () => {
+							if (gone) return;
+							token = null;
+							loadError = "The security check didn't work.";
+						},
 						'timeout-callback': () => reset()
 					});
 					if (id) widget = { api, id };

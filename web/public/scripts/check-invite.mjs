@@ -138,8 +138,12 @@ assert.equal(signInTarget('/sign-in', '?redirect_url=%2F'), '/sign-in?redirect_u
 // The invite leaves the URL before the app starts, and the token goes nowhere else.
 {
 	const read = (/** @type {string} */ f) => readFileSync(new URL(f, import.meta.url), 'utf8');
-	assert.match(read('../src/hooks.client.ts'), /^listenInvite\.start\(\);$/m);
+	assert.match(read('../src/hooks.client.ts'), /^listenInvite\.start\(/m);
 	const store = read('../src/lib/listen/invite.svelte.ts');
+	// A pasted link: before Clerk's and Kit's own listeners.
+	for (const type of ['popstate', 'hashchange']) {
+		assert.ok(store.includes(`addEventListener('${type}', onNavigate, { capture: true })`), type);
+	}
 	assert.doesNotMatch(store, /console\.|sendBeacon|localStorage|URLSearchParams/);
 }
 

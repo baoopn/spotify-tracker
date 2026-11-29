@@ -13,6 +13,7 @@
 		requestsApi,
 		requestsQuery,
 		toastDelivery,
+		toastInviteError,
 		type JoinRequest
 	} from '#lib/listeners.js';
 	import { toasts } from '#lib/toast.svelte.js';
@@ -37,8 +38,8 @@
 
 	const invite = createMutation(() => ({
 		mutationFn: (id: number) => requestsApi.invite(id),
-		onSuccess: (res) => toastDelivery({ ...res, email: res.data.email }),
-		onError: (err) => toasts.error('Could not invite', errorMessage(err)),
+		onSuccess: (res) => toastDelivery(res),
+		onError: (err) => toastInviteError('Could not invite', err),
 		onSettled: refresh
 	}));
 

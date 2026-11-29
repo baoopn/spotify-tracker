@@ -1,10 +1,11 @@
 // Listen-along invitations (/admin/api/listeners): types, calls and the query.
 
 import { queryOptions } from '@tanstack/svelte-query';
-import { ADMIN_API, request } from './api';
+import { ADMIN_API, ApiError, errorMessage, request } from './api';
 import { toasts } from './toast.svelte';
 import {
 	deliveryNote,
+	inviteProblem,
 	type Delivery,
 	type EmailVia,
 	type InviteEmail,
@@ -63,9 +64,23 @@ export const listenersApi = {
 export const listenersKey = ['listeners'] as const;
 
 /** One toast for an invite, whoever started it: what happened to the email. */
-export function toastDelivery(d: Delivery): void {
-	const { tone, title, message } = deliveryNote(d);
+export function toastDelivery(
+	res: { data: Listener } & Pick<Delivery, 'invitation_sent' | 'email_via' | 'active'>
+): void {
+	const { email, has_account } = res.data;
+	const { tone, title, message } = deliveryNote({
+		email,
+		has_account,
+		invitation_sent: res.invitation_sent,
+		email_via: res.email_via,
+		active: res.active
+	});
 	toasts[tone](title, message);
+}
+
+export function toastInviteError(title: string, err: unknown): void {
+	const code = err instanceof ApiError ? err.code : null;
+	toasts.error(title, inviteProblem(code, errorMessage(err)));
 }
 
 export function listenersQuery() {

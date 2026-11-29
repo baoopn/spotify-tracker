@@ -6,6 +6,7 @@ import {
 	canCancelLink,
 	deliveryNote,
 	emailErrors,
+	inviteProblem,
 	pickEmail,
 	sameEmailText
 } from '../src/lib/invites.ts';
@@ -20,18 +21,30 @@ assert.deepEqual(
 
 // Toasts say how the email went.
 const email = 'friend@example.com';
-const note = (over = {}) => deliveryNote({ email, invitation_sent: true, ...over });
+const note = (over = {}) =>
+	deliveryNote({ email, has_account: false, invitation_sent: true, ...over });
 assert.match(note({ email_via: 'smtp' }).message, /your SMTP server/);
 assert.match(note({ email_via: 'clerk' }).message, /Clerk's invite email/);
-assert.equal(note({ email_via: 'none' }).tone, 'warning', 'invited, but nothing was sent');
+for (const invitation_sent of [true, false]) {
+	const n = note({ invitation_sent, email_via: 'none' });
+	assert.equal(n.tone, 'warning', 'invited, but nothing was sent');
+	assert.match(n.message, /The email was not sent\. Use Resend\./);
+}
+const account = (over = {}) => note({ has_account: true, invitation_sent: false, ...over });
 assert.equal(note().title, 'Invitation sent', 'an API without email_via');
-assert.match(note({ invitation_sent: false, email_via: 'smtp' }).message, /already has an account/);
-assert.match(note({ invitation_sent: false, email_via: 'none' }).message, /No email was sent/);
+assert.match(account({ email_via: 'smtp' }).message, /already has an account/);
+assert.match(account({ email_via: 'none' }).message, /No email was sent/);
+assert.equal(account({ email_via: 'none' }).tone, 'success');
 assert.match(note({ invitation_sent: false }).message, /sign in at \/listen/);
-assert.equal(note({ active: true, invitation_sent: false }).title, 'Access restored');
+assert.equal(account({ active: true, email_via: 'none' }).title, 'Access restored');
 for (const n of [note(), note({ email_via: 'none' }), note({ active: true })]) {
 	assert.ok(n.message.includes(email), 'names the person');
 }
+
+// Failures: the server's words, except that a Clerk outage asks to try again.
+assert.match(inviteProblem('clerk_unavailable', 'x'), /Try again/);
+assert.equal(inviteProblem('was_revoked', 'Use Re-grant.'), 'Use Re-grant.');
+assert.equal(inviteProblem(null, 'boom'), 'boom');
 
 // The invite email: the same rules as the server.
 const ok = {

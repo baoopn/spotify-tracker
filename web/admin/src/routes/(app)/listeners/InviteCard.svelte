@@ -4,9 +4,8 @@
 	import { resolve } from '$app/paths';
 	import CreateLinkForm from './CreateLinkForm.svelte';
 	import CopyButton from '#lib/components/CopyButton.svelte';
-	import { ApiError, errorMessage } from '#lib/api.js';
-	import { listenersApi, listenersKey, toastDelivery } from '#lib/listeners.js';
-	import { toasts } from '#lib/toast.svelte.js';
+	import { ApiError } from '#lib/api.js';
+	import { listenersApi, listenersKey, toastDelivery, toastInviteError } from '#lib/listeners.js';
 
 	let { listenUrl }: { listenUrl: string } = $props();
 
@@ -19,13 +18,13 @@
 		onSuccess: (res) => {
 			email = '';
 			fieldError = null;
-			toastDelivery({ ...res, email: res.data.email });
+			toastDelivery(res);
 		},
 		onError: (err) => {
 			if (err instanceof ApiError && (err.status === 422 || err.status === 409)) {
 				fieldError = err.fields.email ?? err.message;
 			} else {
-				toasts.error('Could not send the invitation', errorMessage(err));
+				toastInviteError('Could not send the invitation', err);
 			}
 		},
 		onSettled: () => queryClient.invalidateQueries({ queryKey: listenersKey })

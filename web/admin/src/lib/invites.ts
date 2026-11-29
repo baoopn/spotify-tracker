@@ -34,7 +34,9 @@ export function canCancelLink(l: Pick<InviteLink, 'status'>): boolean {
 /** What an invite did, for its toast. */
 export type Delivery = {
 	email: string;
-	/** A Clerk invitation was made (the person has no account yet). */
+	/** Bound to an account: they only have to sign in. */
+	has_account: boolean;
+	/** An invitation email went out (never for an existing account). */
 	invitation_sent: boolean;
 	/** Absent on an API before invites v2. */
 	email_via?: EmailVia;
@@ -53,14 +55,14 @@ export function deliveryNote(d: Delivery): DeliveryNote {
 			message: `${d.email} can listen again. No email was sent.`
 		};
 	}
+	if (!d.has_account && d.email_via === 'none') {
+		return {
+			tone: 'warning',
+			title: 'Invited, but no email',
+			message: `${d.email}: The email was not sent. Use Resend.`
+		};
+	}
 	if (d.invitation_sent) {
-		if (d.email_via === 'none') {
-			return {
-				tone: 'warning',
-				title: 'No email sent',
-				message: `${d.email} is invited, but no email went out. Send them a link instead.`
-			};
-		}
 		return {
 			tone: 'success',
 			title: 'Invitation sent',
@@ -82,6 +84,13 @@ export function deliveryNote(d: Delivery): DeliveryNote {
 					? `${d.email} already has an account and can sign in at /listen. No email was sent.`
 					: `${d.email} already has an account. They can sign in at /listen.`
 	};
+}
+
+/** Why an invite, resend or re-grant failed (`message`: the server's words). */
+export function inviteProblem(code: string | null, message: string): string {
+	return code === 'clerk_unavailable'
+		? "Clerk isn't available right now. Try again in a moment."
+		: message;
 }
 
 // ---------- the invite email ----------

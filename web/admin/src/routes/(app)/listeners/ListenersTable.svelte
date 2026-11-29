@@ -14,6 +14,7 @@
 		listenersApi,
 		listenersKey,
 		toastDelivery,
+		toastInviteError,
 		type Listener,
 		type ListenerStatus
 	} from '#lib/listeners.js';
@@ -37,9 +38,8 @@
 
 	const resend = createMutation(() => ({
 		mutationFn: (id: number) => listenersApi.resend(id),
-		onSuccess: (res) =>
-			toastDelivery({ email: res.data.email, invitation_sent: true, email_via: res.email_via }),
-		onError: (err) => toasts.error('Could not resend', errorMessage(err)),
+		onSuccess: (res) => toastDelivery({ ...res, invitation_sent: !res.data.has_account }),
+		onError: (err) => toastInviteError('Could not resend', err),
 		onSettled: () => queryClient.invalidateQueries({ queryKey: listenersKey })
 	}));
 
@@ -48,9 +48,8 @@
 
 	const regrant = createMutation(() => ({
 		mutationFn: (id: number) => listenersApi.regrant(id),
-		onSuccess: (res) =>
-			toastDelivery({ ...res, email: res.data.email, active: res.data.status === 'active' }),
-		onError: (err) => toasts.error('Could not re-grant access', errorMessage(err)),
+		onSuccess: (res) => toastDelivery({ ...res, active: res.data.status === 'active' }),
+		onError: (err) => toastInviteError('Could not re-grant access', err),
 		onSettled: () => queryClient.invalidateQueries({ queryKey: listenersKey })
 	}));
 

@@ -105,6 +105,16 @@ func TestCallMethod(t *testing.T) {
 var writeTools = map[string]bool{
 	"admin_requeue_translation": true, "admin_requeue_lyrics": true,
 	"admin_set_lyrics": true, "admin_clear_manual_lyrics": true,
+	"admin_sync_audio": true,
+}
+
+// The audio sync is a POST without arguments or body, and removes nothing.
+func TestSyncAudioTool(t *testing.T) {
+	d := findTool(t, adminTools, "admin_sync_audio")
+	u, err := d.target("/admin/api", map[string]any{})
+	if err != nil || u != "/admin/api/listen/audio/sync" || d.method != "POST" || d.destructive || d.body(nil) != nil {
+		t.Errorf("sync = %s %s %v, %v", d.method, u, d.destructive, err)
+	}
 }
 
 // The manual lyrics tools send their arguments as a JSON body; strings are

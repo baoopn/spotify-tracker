@@ -430,6 +430,7 @@ Sync errors: `409 sync_running` (a sync runs on some replica),
 storage_unconfigured` (listen along or S3 is off), `503 sync_failed` (the
 bucket could not be listed; no rows changed). Audit action:
 `listen.audio_synced` (`files`, `added`, `removed`, or `error`).
+The MCP tool `admin_sync_audio` runs the same sync (actor `mcp`).
 
 The status route reads `track_audio` in one query. For the first ID (the
 song playing now) with no row it also asks the bucket (the cached HEAD

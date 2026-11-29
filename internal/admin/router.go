@@ -96,7 +96,8 @@ var mcpUser = User{ID: "mcp", Email: "mcp", Name: "MCP"}
 // POST /tracks/{id}/lyrics/requeue; the lyrics re-queue with replace_manual
 // lets LRCLIB replace lyrics added by hand), and the manual lyrics routes
 // (PUT /tracks/{id}/lyrics replaces the stored lyrics, DELETE
-// /tracks/{id}/lyrics/manual deletes manual ones). All are audited as the
+// /tracks/{id}/lyrics/manual deletes manual ones), and the audio bucket sync
+// (POST /listen/audio/sync records the files in the bucket). All are audited as the
 // "mcp" actor. Other write routes, /settings/email (SMTP
 // settings), /auth/me, /audit, /config and the /mcp settings (token minting)
 // are left out on purpose.
@@ -127,6 +128,7 @@ func ReadOnlyHandler(a *API) http.Handler {
 	r.Get("/backups", a.getBackups)
 	r.Get("/analytics", a.analytics)
 	r.Get("/analytics/pages", a.pageAnalytics)
+	r.Post("/listen/audio/sync", a.syncAudio)
 	r.NotFound(func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "resource not found")
 	})

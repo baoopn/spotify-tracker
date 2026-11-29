@@ -92,7 +92,7 @@ var publicTools = []toolDef{
 }
 
 // adminTools are served only to callers with the admin token (paths
-// relative to /admin/api). All are read-only.
+// relative to /admin/api). Read-only unless a method says otherwise.
 var adminTools = []toolDef{
 	{name: "admin_overview", title: "Admin overview", path: "/overview",
 		desc: "Service health (api, poller, enricher, postgres, redis), now playing, all-time and 7-day summaries, " +
@@ -191,6 +191,10 @@ var adminTools = []toolDef{
 		desc: "Remove the lyrics added by hand for one track and queue an LRCLIB lookup at the front. " +
 			"Fails when the track has no manual lyrics. Returns the track lyrics.",
 		params: []param{idParam("Spotify track ID.")}},
+	{name: "admin_sync_audio", title: "Sync audio files (admin)", path: "/listen/audio/sync", method: "POST",
+		desc: "List the listen-along audio bucket now and record its files, instead of waiting for the next " +
+			"scheduled sync; call it after uploading audio. Returns files, added, removed and took_ms. Fails when " +
+			"a sync is already running, within 30 seconds of the last one, or when the storage is not set up."},
 	{name: "admin_artists", title: "Artists (admin)", path: "/artists",
 		desc: "Every artist with play and track counts. Result has data and total.",
 		params: []param{

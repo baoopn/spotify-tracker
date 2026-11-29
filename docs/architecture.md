@@ -1082,14 +1082,16 @@ it works behind Cloudflare and on several replicas. Only `POST /mcp` is used
   `admin_search_lyrics` (q, limit), `admin_translation_queue`,
   `admin_requeue_translation` (id), `admin_lyrics_queue`, `admin_requeue_lyrics`
   (id, replace_manual), `admin_set_lyrics` (id, synced, plain, instrumental)
-  and `admin_clear_manual_lyrics` (id). These four are the only write tools.
+  and `admin_clear_manual_lyrics` (id), and `admin_sync_audio`. These five are the only write tools.
+  `admin_sync_audio` lists the audio bucket now, like the admin's sync button
+  (same 30 s cooldown), and is audited as `listen.audio_synced`.
   `admin_requeue_translation` only reorders the translation queue.
   `admin_requeue_lyrics` reorders the lookup queue, and with
   `replace_manual` lets LRCLIB replace lyrics added by hand.
   `admin_set_lyrics` replaces the stored lyrics, and
   `admin_clear_manual_lyrics` deletes lyrics added by hand. The last three are
   marked destructive (the MCP hint is per tool, not per argument, so the
-  lyrics re-queue is marked for its replace_manual case). All four are marked
+  lyrics re-queue is marked for its replace_manual case). The four lyrics tools are marked
   not read-only, send their non-path arguments as a JSON body (strings
   untrimmed; the schema's `maxLength` counts characters, the API caps each
   lyrics text at 200 000 bytes and answers `too_large` above it), and are audited as `translation.requeued` / `lyrics.requeued` /
@@ -1100,7 +1102,7 @@ it works behind Cloudflare and on several replicas. Only `POST /mcp` is used
   limit, offset), `admin_top_playlist` (period, start), `admin_backups`,
   `admin_api_analytics` / `admin_page_analytics` (range, tz). Write routes, the
   SMTP settings, the MCP settings, `/auth/me`, `/audit` and `/config` are not
-  exposed (except the two re-queues and the manual lyrics routes). `mcpserver.PublicTools()` / `AdminTools()` list the names and
+  exposed (except the two re-queues, the manual lyrics routes and the audio sync). `mcpserver.PublicTools()` / `AdminTools()` list the names and
   descriptions for the dashboard.
 
 ## Brand assets

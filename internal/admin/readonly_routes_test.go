@@ -23,6 +23,8 @@ var readOnlyAllowed = map[string]bool{
 	// Manual lyrics (admin_set_lyrics, admin_clear_manual_lyrics).
 	"PUT /tracks/{id}/lyrics":           true,
 	"DELETE /tracks/{id}/lyrics/manual": true,
+	// The audio bucket sync (admin_sync_audio).
+	"POST /listen/audio/sync": true,
 }
 
 var routeParam = regexp.MustCompile(`\{[^}]+\}`)

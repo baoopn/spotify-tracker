@@ -10,7 +10,7 @@ import (
 )
 
 // TestReadOnlyHandlerRoutes checks the MCP admin handler exposes only GET
-// routes (plus the translation and lyrics re-queues), and none of the
+// routes (plus the re-queues, manual lyrics and the audio sync), and none of the
 // excluded ones.
 func TestReadOnlyHandlerRoutes(t *testing.T) {
 	h := ReadOnlyHandler(&API{})
@@ -23,7 +23,7 @@ func TestReadOnlyHandlerRoutes(t *testing.T) {
 		n++
 		if write := method + " " + route; method != http.MethodGet && write != "POST /tracks/{id}/translation/requeue" &&
 			write != "POST /tracks/{id}/lyrics/requeue" && write != "PUT /tracks/{id}/lyrics" &&
-			write != "DELETE /tracks/{id}/lyrics/manual" {
+			write != "DELETE /tracks/{id}/lyrics/manual" && write != "POST /listen/audio/sync" {
 			t.Errorf("%s %s: only GET routes are allowed", method, route)
 		}
 		for _, banned := range []string{"/settings", "/auth", "/audit", "/config", "/callback", "/mcp"} {
@@ -36,8 +36,8 @@ func TestReadOnlyHandlerRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n != 20 {
-		t.Errorf("got %d routes, want 20", n)
+	if n != 21 {
+		t.Errorf("got %d routes, want 21", n)
 	}
 
 	for _, tc := range []struct {

@@ -5,7 +5,6 @@ import {
 	END_REPORT_SLACK_MS,
 	HANDOFF_ARM_MS,
 	HANDOFF_EARLY_MS,
-	NEWS_SLACK_MS,
 	NEXT_CONFIRM_LEFT_MS,
 	NEXT_CONFIRM_MAX_AGE_MS,
 	NEXT_MAX_ASKS,
@@ -14,6 +13,7 @@ import {
 	NEXT_WINDOW_MS,
 	PREDICT_MAX_MS,
 	PREDICT_SNAPSHOT_MAX_AGE_MS,
+	SNAPSHOT_AGE_SLACK_MS,
 	handOff,
 	nextAskDue,
 	predictionVerdict
@@ -71,6 +71,8 @@ const hand = {
 	joined: true,
 	ownerPlaying: true,
 	snapshotAgeMs: 2000,
+	arrivedAgoMs: 2000,
+	steady: true,
 	streamLive: true,
 	readyState: 4,
 	answerAgeMs: 10_000,
@@ -79,6 +81,7 @@ const hand = {
 	activeEnded: false,
 	endAtMs: T0
 };
+const oldest = PREDICT_SNAPSHOT_MAX_AGE_MS;
 /** @type {[string, Partial<typeof hand>, 'no' | 'arm' | 'start'][]} */
 const hands = [
 	['at the end', {}, 'start'],
@@ -95,8 +98,13 @@ const hands = [
 	['stream down', { streamLive: false }, 'no'],
 	['untrusted', { trusted: false }, 'no'],
 	['out of sync', { activeOk: false }, 'no'],
-	['snapshot age edge', { snapshotAgeMs: PREDICT_SNAPSHOT_MAX_AGE_MS }, 'start'],
-	['old snapshot', { snapshotAgeMs: PREDICT_SNAPSHOT_MAX_AGE_MS + 1 }, 'no'],
+	['the clock jumped', { steady: false }, 'no'],
+	['snapshot age edge', { snapshotAgeMs: oldest, arrivedAgoMs: oldest }, 'start'],
+	['old snapshot', { snapshotAgeMs: oldest + 1, arrivedAgoMs: oldest }, 'no'],
+	['snapshot came long ago', { snapshotAgeMs: oldest, arrivedAgoMs: oldest + 1 }, 'no'],
+	['ages agree enough', { snapshotAgeMs: 2000 + SNAPSHOT_AGE_SLACK_MS }, 'start'],
+	['came late', { snapshotAgeMs: 2001 + SNAPSHOT_AGE_SLACK_MS }, 'no'],
+	['from the future', { snapshotAgeMs: 1999 - SNAPSHOT_AGE_SLACK_MS }, 'no'],
 	['unknown snapshot age', { snapshotAgeMs: NaN }, 'no'],
 	['buffered enough', { readyState: 3 }, 'start'],
 	['not buffered', { readyState: 2 }, 'no'],
@@ -112,14 +120,16 @@ const news = {
 	trackId: 'old',
 	playing: true,
 	progressMs: 200_000,
-	fetchedAtMs: T0 - 1000,
+	fetchedAtMs: T0 - 2000,
 	predictedId: 'next',
 	oldId: 'old',
 	oldDurationMs: 200_000,
-	startedMs: T0,
+	baseFetchedAtMs: T0 - 2000,
+	endsAtMs: T0,
 	elapsedMs: 2000
 };
-const fresh = { fetchedAtMs: T0 + NEWS_SLACK_MS + 1 };
+const fresh = { fetchedAtMs: T0 + 1000 };
+const slack = END_REPORT_SLACK_MS;
 /** @type {[string, Partial<typeof news>, ReturnType<typeof predictionVerdict>][]} */
 const verdicts = [
 	['no news', {}, 'pending'],
@@ -129,17 +139,31 @@ const verdicts = [
 	['right', { trackId: 'next' }, 'confirmed'],
 	['right, paused', { trackId: 'next', playing: false }, 'confirmed'],
 	['right, after the timeout', { trackId: 'next', elapsedMs: 60_000 }, 'confirmed'],
-	['old news: paused', { playing: false, fetchedAtMs: T0 + NEWS_SLACK_MS }, 'pending'],
+	['old news: paused', { playing: false, fetchedAtMs: T0 - 2001 }, 'pending'],
+	['the same snapshot again', { playing: false }, 'pending'],
+	['paused before the end, told after it', { playing: false, fetchedAtMs: T0 - 1999 }, 'revert'],
 	['paused', { ...fresh, playing: false }, 'revert'],
-	['old song at its end', { ...fresh, progressMs: 200_000 - END_REPORT_SLACK_MS }, 'pending'],
-	['sought back', { ...fresh, progressMs: 200_000 - END_REPORT_SLACK_MS - 1 }, 'revert'],
+	['old song at its end', { ...fresh, progressMs: 200_000 - slack }, 'pending'],
+	['sought back', { ...fresh, progressMs: 200_000 - slack - 1 }, 'revert'],
+	['before the end, on time', { fetchedAtMs: T0 - 1900, progressMs: 198_100 }, 'pending'],
+	[
+		'before the end, a little late',
+		{ fetchedAtMs: T0 - 1900, progressMs: 198_100 - slack },
+		'pending'
+	],
+	[
+		'before the end, sought back',
+		{ fetchedAtMs: T0 - 1900, progressMs: 198_099 - slack },
+		'revert'
+	],
 	['looped', { ...fresh, progressMs: 100 }, 'revert'],
 	['looped, after the timeout', { ...fresh, progressMs: 100, elapsedMs: 60_000 }, 'revert'],
-	['old news: early progress', { progressMs: 100 }, 'pending'],
+	['old news: early progress', { progressMs: 100, fetchedAtMs: T0 - 2001 }, 'pending'],
 	['no progress', { ...fresh, progressMs: null }, 'pending'],
 	['unreadable time', { fetchedAtMs: NaN, playing: false }, 'pending'],
 	['just in time', { elapsedMs: PREDICT_MAX_MS - 1 }, 'pending'],
 	['too long', { elapsedMs: PREDICT_MAX_MS }, 'timeout'],
+	['the clock jumped', { elapsedMs: Infinity }, 'timeout'],
 	['too long, at its end', { ...fresh, elapsedMs: PREDICT_MAX_MS }, 'timeout']
 ];
 for (const [name, over, want] of verdicts) {

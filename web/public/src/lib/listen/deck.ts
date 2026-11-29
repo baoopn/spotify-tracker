@@ -3,6 +3,7 @@
 
 import { listenAuth } from './auth.svelte';
 import { postListenProgress } from './api';
+import { mono } from './clock.ts';
 import { DriftController } from './drift';
 import { ProgressTracker } from './progress';
 
@@ -24,15 +25,15 @@ const HAVE_METADATA = 1;
 
 export class Deck {
 	el: HTMLAudioElement | null = null;
-	/** When the audio was last moved (client time). */
-	lastSeek = 0;
+	/** When the audio was last moved (monotonic). */
+	lastSeek = -Infinity;
 	readonly drift = new DriftController();
 	#progress = new ProgressTracker((track_id, heard_ms, keepalive) =>
 		listenAuth.withToken(keepalive, (t) => postListenProgress(t, { track_id, heard_ms }, keepalive))
 	);
 	#on: DeckEvents;
-	/** Pause events we caused ourselves (not the OS or a headset button). */
-	#quietPauses = 0;
+	/** The page started `el` and has not paused it since: a pause now is the OS's. */
+	#started = false;
 	#unwire: () => void = () => {};
 
 	constructor(on: DeckEvents) {
@@ -44,7 +45,7 @@ export class Deck {
 		this.flush();
 		this.#unwire();
 		this.el = el;
-		this.#quietPauses = 0;
+		this.#started = false;
 		this.#unwire = this.#wire(el);
 		this.drift.noteSeek();
 	}
@@ -58,13 +59,13 @@ export class Deck {
 			on('loadedmetadata', this.#on.metadata),
 			on('playing', this.#on.playing),
 			on('timeupdate', this.#on.time),
-			on('pause', () => this.#onPause(el)),
+			on('pause', () => this.notePause()),
 			on('ended', this.#on.ended),
 			on('error', this.#on.error),
 			// History: only time heard while joined and in sync counts.
 			this.#progress.attach(el, this.#on.counting),
 			// Small gaps: a gentle playbackRate nudge; big ones still seek.
-			this.drift.attach(el, this.#on.follow, () => (this.lastSeek = Date.now()))
+			this.drift.attach(el, this.#on.follow, () => (this.lastSeek = mono()))
 		];
 		return () => {
 			for (const off of offs) off();
@@ -100,15 +101,22 @@ export class Deck {
 	seek(ms: number): void {
 		if (!this.el) return;
 		this.el.currentTime = ms / 1000;
-		this.lastSeek = Date.now();
+		this.lastSeek = mono();
 	}
 
-	/** Pause without leaving: the pause event is ours. */
+	play(): Promise<void> {
+		const { el } = this;
+		if (!el) return Promise.resolve();
+		const playing = el.play();
+		// A refused play() leaves the element paused: nothing was started.
+		this.#started = !el.paused;
+		return playing;
+	}
+
+	/** Pause without leaving: the pause is ours. */
 	pause(): void {
-		const el = this.el;
-		if (!el || el.paused) return;
-		this.#quietPauses++;
-		el.pause();
+		this.#started = false;
+		this.el?.pause();
 	}
 
 	load(url: string): void {
@@ -117,8 +125,6 @@ export class Deck {
 		this.pause();
 		el.src = url;
 		el.load();
-		// load() drops queued media events, our pause event included.
-		this.#quietPauses = 0;
 	}
 
 	/** Drop the source. */
@@ -129,15 +135,17 @@ export class Deck {
 		if (el.getAttribute('src') == null) return;
 		el.removeAttribute('src');
 		el.load();
-		this.#quietPauses = 0;
 	}
 
-	#onPause(el: HTMLAudioElement): void {
-		if (this.#quietPauses > 0) {
-			this.#quietPauses--;
-			return;
-		}
-		// A late event of an element that plays again is not a pause.
-		if (!el.ended && el.paused) this.#on.paused();
+	/**
+	 * Paused by the OS? Told from the element's state, not by counting events:
+	 * those come late, and load() drops them. Also asked before anything that
+	 * would play again or swap, when the event is still on its way.
+	 */
+	notePause(): void {
+		const { el } = this;
+		if (!el || !this.#started || !el.paused || el.ended) return;
+		this.#started = false;
+		this.#on.paused();
 	}
 }

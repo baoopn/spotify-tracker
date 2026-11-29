@@ -2,8 +2,8 @@
 // standby's, either when a snapshot names the loaded song (adopt) or on time at
 // the predicted end (predict), and swaps back when a snapshot disagrees.
 
-import { live } from '../live.svelte';
 import type { NowPlaying } from '../types';
+import { mono } from './clock.ts';
 import type { Deck } from './deck';
 import { PREDICT_MAX_MS, predictionVerdict } from './next.ts';
 import { Standby, type Look, type NextSong } from './standby';
@@ -19,11 +19,13 @@ type Prediction = {
 	old: HTMLAudioElement;
 	oldId: string;
 	oldDurationMs: number;
-	/** Server and client time of the start. */
-	startedMs: number;
+	/** The snapshot it was made on: its time, and the old song's end (server clock). */
+	baseFetchedAtMs: number;
+	endsAtMs: number;
+	/** When it started (monotonic). */
 	startedAt: number;
-	/** No snapshot for too long: stopped, still waiting for one. */
-	timedOut: boolean;
+	/** The system clock jumped since: nothing can be timed. */
+	shaky: boolean;
 };
 
 /** What the player does for a handover. */
@@ -41,7 +43,8 @@ export type HandoverHost = {
 	own: (song: NextSong) => void;
 	/** Load a song the normal way. */
 	changeTrack: (id: string | null) => void;
-	play: (el: HTMLAudioElement) => void;
+	/** Play the active element. */
+	play: () => void;
 	tick: () => void;
 	/** The active element failed (its error event came while it was not active). */
 	error: () => void;
@@ -53,8 +56,8 @@ export class Handover {
 	#host: HandoverHost;
 	#standby: Standby;
 	#prediction: Prediction | null = null;
-	/** A swapped-in element the browser has not let play yet. */
-	#unproven: HTMLAudioElement | null = null;
+	/** Swapped-in elements the browser has not let play yet. */
+	#unproven = new Set<HTMLAudioElement>();
 
 	constructor(deck: Deck, host: HandoverHost) {
 		this.#deck = deck;
@@ -64,19 +67,19 @@ export class Handover {
 
 	/** Both elements: the active one and the spare. */
 	attach(active: HTMLAudioElement, spare: HTMLAudioElement): () => void {
+		this.#unproven.clear();
 		this.#use(active);
 		return this.#standby.attach(active, spare);
 	}
 
 	/** Inside the Join click. */
 	unlock(): void {
-		this.#unproven = null;
 		this.#standby.unlock();
 	}
 
 	/** The active element plays. */
 	proven(): void {
-		this.#unproven = null;
+		if (this.#deck.el) this.#unproven.delete(this.#deck.el);
 	}
 
 	/** A song plays that no snapshot has named yet. */
@@ -86,7 +89,6 @@ export class Handover {
 
 	#use(el: HTMLAudioElement): void {
 		this.#deck.use(el);
-		this.#unproven = null;
 		this.#host.swapped();
 	}
 
@@ -99,28 +101,33 @@ export class Handover {
 	/** The old song is over: play the loaded one before any snapshot names it. */
 	#predict(old: HTMLAudioElement): boolean {
 		const { endAt } = this.#standby;
+		const np = this.#host.np();
+		if (!np || endAt == null) return false;
 		const next = this.#standby.trade(old);
-		if (!next?.song || endAt == null) return false;
+		if (!next?.song) return false;
 		const { el, song } = next;
+		const fetchedAtMs = Date.parse(np.fetched_at);
+		const oldDurationMs = np.track?.duration_ms ?? 0;
 		this.#host.expire();
 		this.#prediction = {
 			song,
 			old,
 			oldId: song.forId,
-			oldDurationMs: this.#host.np()?.track?.duration_ms ?? 0,
-			startedMs: live.serverNow(),
-			startedAt: Date.now(),
-			timedOut: false
+			oldDurationMs,
+			baseFetchedAtMs: fetchedAtMs,
+			endsAtMs: fetchedAtMs + oldDurationMs - (np.progress_ms ?? 0),
+			startedAt: mono(),
+			shaky: false
 		};
 		this.#use(el);
-		this.#unproven = el;
+		this.#unproven.add(el);
 		// Nobody is in sync until a snapshot says so (presence, history).
 		this.#host.setStatus('loading');
-		const lateMs = Math.max(0, Date.now() - endAt);
+		const lateMs = Math.max(0, mono() - endAt);
 		if (Math.abs(el.currentTime * 1000 - lateMs) > START_SEEK_MS) this.#deck.seek(lateMs);
-		this.#host.play(el);
+		this.#host.play();
 		old.pause();
-		this.#standby.arm(Date.now() + PREDICT_MAX_MS);
+		this.#standby.arm(mono() + PREDICT_MAX_MS);
 		return true;
 	}
 
@@ -129,6 +136,7 @@ export class Handover {
 		const p = this.#prediction;
 		if (!p) return true;
 		const np = this.#host.np();
+		if (!this.#standby.clock.check()) p.shaky = true;
 		const verdict = predictionVerdict({
 			trackId: np?.track?.id ?? null,
 			playing: !!np?.is_playing,
@@ -137,8 +145,9 @@ export class Handover {
 			predictedId: p.song.trackId,
 			oldId: p.oldId,
 			oldDurationMs: p.oldDurationMs,
-			startedMs: p.startedMs,
-			elapsedMs: Date.now() - p.startedAt
+			baseFetchedAtMs: p.baseFetchedAtMs,
+			endsAtMs: p.endsAtMs,
+			elapsedMs: p.shaky ? Infinity : mono() - p.startedAt
 		});
 		switch (verdict) {
 			case 'confirmed':
@@ -157,8 +166,8 @@ export class Handover {
 				this.#host.changeTrack(np?.track?.id ?? null);
 				return true;
 			case 'timeout':
-				if (!p.timedOut) this.#deck.pause();
-				p.timedOut = true;
+				// Keeps both songs: a later snapshot may still settle it.
+				this.#deck.pause();
 				this.#host.setStatus('ended');
 		}
 		return false;
@@ -172,13 +181,13 @@ export class Handover {
 		if (!next?.song) return false;
 		const { el, song } = next;
 		this.#use(el);
-		this.#unproven = el;
+		this.#unproven.add(el);
 		this.#own(song);
 		const target = this.#host.target();
 		const durationMs = el.duration * 1000;
 		if (this.#host.np()?.is_playing && target != null && target < durationMs) {
 			this.#deck.seek(seekTarget(target, durationMs));
-			this.#host.play(el);
+			this.#host.play();
 		}
 		this.#standby.clear();
 		return true;
@@ -212,7 +221,9 @@ export class Handover {
 	 */
 	failed(refused: boolean): boolean {
 		const { el } = this.#deck;
-		if (!el || !(this.#prediction || this.#unproven === el)) return false;
+		if (!el || !(this.#prediction || this.#unproven.has(el))) return false;
+		// What takes over is the last resort: refused too, the listener leaves.
+		this.#unproven.clear();
 		if (refused) this.#standby.off = true;
 		if (this.#prediction) {
 			this.drop();

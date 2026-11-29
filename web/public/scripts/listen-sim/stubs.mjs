@@ -33,5 +33,6 @@ export const fetchListenAudio = () => sim().request('audio');
 export const fetchListenAudioNext = () => sim().request('next');
 export const postListenProgress = async (
 	/** @type {unknown} */ _token,
-	/** @type {{ track_id: string, heard_ms: number }} */ body
-) => sim().heard(body);
+	/** @type {{ track_id: string, heard_ms: number }} */ body,
+	/** @type {boolean} */ keepalive
+) => sim().heard(body, keepalive);

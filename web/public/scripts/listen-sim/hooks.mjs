@@ -1,11 +1,18 @@
 // Lets plain Node import the real listen-along player: runes become plain
 // values, and the page's live connection, sign-in and API calls come from
 // stubs.mjs. Everything else under src/lib/listen is the real code.
-import { registerHooks } from 'node:module';
+import * as nodeModule from 'node:module';
 import { existsSync } from 'node:fs';
 
 const STUBS = new URL('./stubs.mjs', import.meta.url).href;
 const STUBBED = new Set(['svelte', '../live.svelte', './auth.svelte', './api', '../api']);
+
+const { registerHooks } = nodeModule;
+if (!registerHooks) {
+	throw new Error(
+		`The listen player checks need Node 22.15 or newer (this is ${process.version}).`
+	);
+}
 
 registerHooks({
 	resolve(specifier, context, next) {

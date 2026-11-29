@@ -200,7 +200,7 @@ export class FakeAudio extends FakeTarget {
 	#beat() {
 		this.#beatJob = this.#later(TIMEUPDATE_MS, () => {
 			if (!this.sounding) return;
-			this.dispatch('timeupdate');
+			if (!this.#sim.noTimeupdate) this.dispatch('timeupdate');
 			this.#beat();
 		});
 	}
@@ -208,7 +208,10 @@ export class FakeAudio extends FakeTarget {
 	play() {
 		if (this.#sim.inGesture) this.unlocked = true;
 		if (!this.#sim.allowPlay(this)) {
-			return Promise.reject(new DOMException('not allowed', 'NotAllowedError'));
+			const no = new DOMException('not allowed', 'NotAllowedError');
+			const { refuseDelayMs } = this.#sim;
+			if (!refuseDelayMs) return Promise.reject(no);
+			return this.#clock.sleep(refuseDelayMs).then(() => Promise.reject(no));
 		}
 		if (this.error) return Promise.reject(new DOMException('no source', 'NotSupportedError'));
 		if (this.ended) this.currentTime = 0;

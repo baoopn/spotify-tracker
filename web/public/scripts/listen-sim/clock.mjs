@@ -1,4 +1,4 @@
-// A fake clock: Date.now() and every timer run on simulated time.
+// A fake clock: Date.now(), performance.now() and every timer run on simulated time.
 
 const realImmediate = setImmediate;
 /** Let every pending promise callback run. */
@@ -11,6 +11,8 @@ export class Clock {
 	/** @type {Map<number, Job>} */
 	#jobs = new Map();
 	#id = 1;
+	/** How far the listener's system clock is off (it can be set meanwhile). */
+	wallOffsetMs = 0;
 	/** Browsers run a hidden tab's timers only this often. */
 	throttleMs = 1;
 	/** Runs after every step. */
@@ -31,6 +33,17 @@ export class Clock {
 	/** @param {number | undefined} id */
 	cancel(id) {
 		if (id != null) this.#jobs.delete(id);
+	}
+
+	/** The machine sleeps or the tab freezes: time passes, nothing runs. @param {number} ms */
+	freeze(ms) {
+		this.now += ms;
+		for (const j of this.#jobs.values()) j.at += ms;
+	}
+
+	/** The browser runs none of the page's timers any more. */
+	cancelApp() {
+		for (const j of this.#jobs.values()) if (j.owner === 'app') this.#jobs.delete(j.id);
 	}
 
 	/** @param {number} ms */
@@ -79,7 +92,10 @@ export class Clock {
 	/** Replace the global clock and timers. */
 	install() {
 		const g = /** @type {any} */ (globalThis);
-		Date.now = () => this.now;
+		const zero = this.now;
+		Date.now = () => this.now + this.wallOffsetMs;
+		const value = { now: () => this.now - zero + 1000 };
+		Object.defineProperty(g, 'performance', { value, configurable: true });
 		g.setTimeout = (/** @type {() => void} */ fn, ms = 0) =>
 			this.add(this.#slow(this.now + Math.max(1, Math.trunc(ms))), fn, 'app');
 		g.setInterval = (/** @type {() => void} */ fn, ms = 0) =>

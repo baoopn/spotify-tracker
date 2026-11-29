@@ -34,8 +34,13 @@ class ListenInvite {
 		return this.#invalid;
 	}
 
-	/** First thing on page load (hooks.client.ts), before Clerk can load. */
-	start(): void {
+	/**
+	 * First thing on page load (hooks.client.ts), before Clerk can load. An
+	 * invite pasted into an open tab only changes the hash: these listeners are
+	 * the first on the window, so the token is gone before Clerk's hash router
+	 * (or Kit) looks. `settle` then tells Kit about the cleaned history entry.
+	 */
+	start(settle: (url: string) => void): void {
 		try {
 			const saved = parseSavedInvite(sessionStorage.getItem(INVITE_STORAGE_KEY));
 			if (saved) {
@@ -45,23 +50,31 @@ class ListenInvite {
 		} catch {
 			// no storage: a reload forgets the invite
 		}
-		this.capture((url) => history.replaceState(history.state, '', url));
+		this.#capture();
+		const onNavigate = () => {
+			const url = this.#capture();
+			if (url !== null) settle(url);
+		};
+		window.addEventListener('popstate', onNavigate, { capture: true });
+		window.addEventListener('hashchange', onNavigate, { capture: true });
 	}
 
-	/** Take `#invite=` out of the URL (`replace` swaps the current history entry). */
-	capture(replace: (url: string) => void): void {
+	/** Take `#invite=` out of the URL at once; the clean URL, or null without one. */
+	#capture(): string | null {
 		const found = parseInviteHash(window.location.hash);
-		if (!found) return;
-		replace(window.location.pathname + window.location.search);
+		if (!found) return null;
+		const url = window.location.pathname + window.location.search;
+		history.replaceState(history.state, '', url);
 		if (!found.token) {
 			this.#end();
-			return;
+			return url;
 		}
 		// The same link again keeps its claim.
 		if (found.token !== this.#token) this.#email = null;
 		this.#token = found.token;
 		this.#invalid = false;
 		this.#save();
+		return url;
 	}
 
 	/** Claim the link for `email`; null when it worked. Proves nothing: sign-in comes next. */

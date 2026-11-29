@@ -44,15 +44,7 @@
 			status === 'forbidden' ||
 			(status === 'signed-out' && !!listenAuth.clerk)
 	);
-
-	/** An invite link pasted into an open /listen tab only changes the hash. */
-	function onHashChange() {
-		// eslint-disable-next-line svelte/no-navigation-without-resolve -- same page, hash removed
-		listenInvite.capture((url) => void goto(url, { replace: true, reset: false }));
-	}
 </script>
-
-<svelte:window onhashchange={onHashChange} />
 
 {#snippet chip(text: string, spot: string)}
 	<p class="chip label" style:--chip="var({spot})">

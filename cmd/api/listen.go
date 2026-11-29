@@ -157,7 +157,8 @@ func listenRequests(cfg config.API, st *store.Store, rdb *redis.Client, mail *no
 }
 
 // listenTurnstile verifies Turnstile tokens. Outside development the reply's
-// hostname must be the PUBLIC_URL host.
+// hostname must be the PUBLIC_URL host (config validation makes sure there
+// is one).
 func listenTurnstile(cfg config.API) *listen.Turnstile {
 	host := ""
 	if u, err := url.Parse(cfg.PublicURL); err == nil && !cfg.IsDevelopment() {

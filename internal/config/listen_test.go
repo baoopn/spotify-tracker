@@ -120,3 +120,33 @@ func TestTurnstileEnabled(t *testing.T) {
 		}
 	}
 }
+
+func TestTurnstileValidate(t *testing.T) {
+	// Cloudflare's documented test keys.
+	both := Turnstile{SiteKey: "1x00000000000000000000AA", SecretKey: "1x0000000000000000000000000000000AA"}
+	const site = "https://listening.example.com"
+	for _, c := range []struct {
+		name    string
+		t       Turnstile
+		dev     bool
+		url     string
+		wantErr string
+	}{
+		{"both", both, false, site, ""},
+		{"off", Turnstile{}, false, "", ""},
+		{"blank keys", Turnstile{SiteKey: " ", SecretKey: " "}, false, "", ""},
+		{"site only", Turnstile{SiteKey: both.SiteKey}, false, site, "TURNSTILE_SECRET_KEY"},
+		{"secret only", Turnstile{SecretKey: both.SecretKey, SiteKey: " "}, true, site, "TURNSTILE_SITE_KEY"},
+		{"no host", both, false, "listening.example.com", "PUBLIC_URL"},
+		{"empty url", both, false, "", "PUBLIC_URL"},
+		{"no host in development", both, true, "", ""},
+	} {
+		err := c.t.validate(c.dev, c.url)
+		if (c.wantErr == "") != (err == nil) || (err != nil && !strings.Contains(err.Error(), c.wantErr)) {
+			t.Errorf("%s = %v", c.name, err)
+		}
+		if err != nil && strings.Contains(err.Error(), both.SecretKey) {
+			t.Errorf("%s: secret in the error", c.name)
+		}
+	}
+}

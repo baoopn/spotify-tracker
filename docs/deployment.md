@@ -101,7 +101,14 @@ use Coolify's rollback to redeploy an earlier deployment. Re-running an older
    token and an age key pair, then set `BACKUP_AGE_RECIPIENT` and
    `BACKUP_S3_*`; see [backup.md](backup.md). Until then the service idles
    with a warning. Restore works on any host, not only Coolify.
-8. Copy the resource UUID into the GitHub variable `COOLIFY_RESOURCE_UUID`.
+8. **Turnstile (optional, with `LISTEN_ENABLED=true`).** Cloudflare Turnstile
+   protects the public forms on `/listen`. Create a widget for the site's
+   domain and set `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`. Set both
+   or neither: the API refuses to start with only one, and (outside
+   development) when `PUBLIC_URL` has no host, since a reply could then not
+   be checked for this site. A refused secret answers 503
+   `turnstile_unavailable` and is logged with Cloudflare's error code.
+9. Copy the resource UUID into the GitHub variable `COOLIFY_RESOURCE_UUID`.
    From now on every push to `main` deploys automatically.
 
 ## Any VPS (Docker Engine + Compose v2)

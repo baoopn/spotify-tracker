@@ -914,18 +914,25 @@ characters). An invite is still the admin's choice; there is no sign-up.
   202 and stores nothing.
 - Text is trimmed and control characters are dropped. Errors are 422
   `validation_failed`.
-- At most 3 requests per client per hour (a Redis fixed window keyed by a
-  salted hash of the client IP, never the IP), then 429 with `Retry-After`.
+- At most 3 verified requests per client per hour (a Redis fixed window keyed
+  by a salted hash of the client IP, never the IP), then 429 with
+  `Retry-After`. Failed checks and Cloudflare outages do not use this up.
 - Cloudflare Turnstile, when `TURNSTILE_SITE_KEY` and `TURNSTILE_SECRET_KEY`
-  are both set: the page shows the widget and sends `turnstile_token`. A
-  missing token is 422 with `fields.turnstile` "Complete the check". After the
-  honeypot and the rate limit, and before anything is stored, the API checks
-  the token with Cloudflare's siteverify (5 s timeout, with the client IP from
-  the trusted-proxy rules). A rejected token, or one made for a host other
-  than the `PUBLIC_URL` host (not checked in development), is 422 "The check
-  failed. Try again."; siteverify not answering (network error, timeout,
-  non-200) is 503 `turnstile_unavailable`, and nothing is stored. The token
-  and the secret are never logged or stored.
+  are both set (one alone is a startup error): the page shows the widget and
+  sends `turnstile_token`. A missing token is 422 with `fields.turnstile`
+  "Complete the check". After the honeypot, and before anything is counted or
+  stored, the API checks the token (at most 2048 characters) with
+  Cloudflare's siteverify: 5 s timeout, with the client IP from the
+  trusted-proxy rules, or none when those rules give none (the peer may be a
+  proxy). At most 20 checks per client per hour reach Cloudflare, all public
+  forms together. A rejected token, or one made for a host other than the
+  `PUBLIC_URL` host or for another widget action (neither checked in
+  development; a reply without an action is fine), is 422 "The check failed.
+  Try again."; siteverify not answering (network error, timeout, non-200,
+  `internal-error`) or refusing our secret is 503 `turnstile_unavailable`.
+  Nothing is stored then. The log names Cloudflare's documented error codes or
+  the mismatch; the token and the secret are never logged or stored. A
+  visitor who disconnects during the check is not logged as an outage.
   With 100 requests pending, new ones are dropped with a log line (still
   202). The `/api/v1` limiter applies too.
 - A new request emails the alert recipients (Settings → Email) in the

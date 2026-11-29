@@ -1027,52 +1027,12 @@ an addition. Links live in `listener_links`.
   its link is not accepted.
 
 **Unused accounts.** A claim can leave a Clerk account nobody uses (a typo, a
-link that ended). Each is recorded. With `LISTEN_DELETE_UNUSED_ACCOUNTS=true`
-(opt in, off by default everywhere) the daily prune deletes them. This has been
-tested with stand-ins only: it has not run against a real Clerk instance yet.
-With it off, nothing is read or deleted in Clerk. It fails closed, because the
-Clerk instance may serve other apps:
-
-- Only accounts our own create call made are ever considered
-  (`listener_link_accounts`, written right after the call succeeds; the record
-  outlives its link and listener rows). Accounts from email invitations, or
-  that existed before, are never recorded. When recording fails, the log says
-  so (ERROR) and the account is never deleted.
-- A record is a candidate while no invited or active listener row has its email
-  or account. A pending row whose access exists only through links (made by
-  one, never accepted, bound, emailed or invited by an admin) does not count,
-  once every link of it, and every link claimed with the email, ended at least
-  an hour ago. The record must also have been a candidate for an hour; a new
-  claim of the email starts that over. An email an admin
-  ever invited (invite, Resend, Re-grant; remembered in
-  `listener_invited_emails`) or an account bound to a listener is kept for
-  good.
-- A friend who comes back with a new link and the same email takes that row
-  over, and the claim makes a new account. A claim that meets the deletion
-  looks the account up again and makes a new one.
-- Right before deleting, the account is read from Clerk again: organizations,
-  sessions, and the user last. It must be exactly as it was created: never
-  signed in or active, no session of any status, no metadata, role, name,
-  username, image, password, second factor, phone, passkey, wallet or external
-  account, only our email with nothing linked to it, not an admin, not banned
-  or locked, no organization, created when we recorded it and not updated
-  since. Anything else, a field that is missing from the reply, or organizations
-  that Clerk does not answer for (also when the instance has them off) keeps it
-  for good (`kept_reason`).
-- The database is rechecked, Clerk is asked and the account is deleted under
-  the lock that claims, invites, sign-ins and re-grants take (at most 5 s for
-  one account). An invite or re-grant that looked the account up before its
-  deletion gets 503 `clerk_unavailable` and tries again.
-- The intent is committed before the call (`delete_started_at`, audited as
-  `listener.unused_account_deleting`), and the call and its outcome do not
-  depend on a shutdown. Until the outcome is known the account counts as gone,
-  so nobody is bound to it. A timeout is settled a minute later, and first of
-  all in the next run, by reading the account again: gone is audited as
-  deleted, in use is kept, anything else is a candidate again.
-- At most 20 deletions per run, on one replica (a Redis lock). A Clerk error
-  leaves the account for later (others are tried first), and three in a row
-  end the run. An account that Clerk no longer has counts as done.
-- Each deletion is audited (`listener.unused_account_deleted`).
+link that ended). These stay for now. The accounts our own create call made are
+recorded in `listener_link_accounts` (the record outlives its link and listener
+rows), with whether a listener was ever bound to one, and every email an admin
+ever invited in `listener_invited_emails`. Nothing reads these yet; a later
+cleanup could not find them out afterwards. When recording fails, the log says
+so (ERROR) and the claim goes on.
 
 **Invite email.** The admin edits the invite email (subject, heading, message
 and button; plain text with `{email}` and `{site}`), stored in `settings`. An
@@ -1329,11 +1289,8 @@ against the API origin) and its content type fits the slot (svg, png or ico).
   with one generic answer. Anyone with a link can learn whether an email is
   usable with it, for at most 5 emails. Only the token's hash is stored; the
   token is never logged or audited.
-- Unused Clerk accounts of claims are only recorded, unless
-  `LISTEN_DELETE_UNUSED_ACCOUNTS=true` (opt in, not yet run against a real
-  Clerk instance) lets the daily prune delete them. Then only accounts our
-  own create call made are considered, and any doubt (a sign-in, a session, any
-  metadata, another identifier, an unreadable field, an error) keeps them.
+- Clerk accounts that claims create stay, also unused ones. The app never
+  deletes a Clerk account.
 - Listening now stores no IP address: only the country from Cloudflare, the
   device and browser family from the User-Agent, and the listener's email and
   state, in Redis for 90 s.

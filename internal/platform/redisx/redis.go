@@ -57,9 +57,6 @@ const (
 	KeyListenCheckRatePrefix = prefix + "listen:checks:rate:"
 	// KeyListenClaimRatePrefix counts invite link claims the same way.
 	KeyListenClaimRatePrefix = prefix + "listen:claims:rate:"
-	// KeyListenAccountSweepLock is held (SET NX) while one replica deletes
-	// unused accounts of invite link claims.
-	KeyListenAccountSweepLock = prefix + "listen:account-sweep:lock"
 	// KeyListenPresencePrefix prefixes who is on /listen right now, one key
 	// per listener ID (JSON, 90 s TTL).
 	KeyListenPresencePrefix = prefix + "listen:presence:"

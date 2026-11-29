@@ -1,7 +1,6 @@
 package config
 
 import (
-	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -148,32 +147,6 @@ func TestTurnstileValidate(t *testing.T) {
 		}
 		if err != nil && strings.Contains(err.Error(), both.SecretKey) {
 			t.Errorf("%s: secret in the error", c.name)
-		}
-	}
-}
-
-// Deleting unused accounts is opt in, in every environment: not set and set
-// but empty (a compose file passing nothing) both mean off.
-func TestDeleteUnusedAccountsIsOptIn(t *testing.T) {
-	const unset = "(unset)"
-	for _, appEnv := range []string{"development", "production"} {
-		for value, want := range map[string]bool{unset: false, "": false, "false": false, "0": false, "true": true, "1": true} {
-			t.Setenv("DATABASE_URL", "postgres://u:p@localhost/db")
-			t.Setenv("REDIS_URL", "redis://localhost:6379/0")
-			t.Setenv("SECRETS_KEY", strings.Repeat("ab", 32))
-			t.Setenv("INTERNAL_API_TOKEN", "0123456789abcdef")
-			t.Setenv("APP_ENV", appEnv)
-			t.Setenv("LISTEN_ENABLED", "true")
-			t.Setenv("LISTEN_DELETE_UNUSED_ACCOUNTS", value)
-			if value == unset {
-				if err := os.Unsetenv("LISTEN_DELETE_UNUSED_ACCOUNTS"); err != nil {
-					t.Fatal(err)
-				}
-			}
-			cfg, err := Load[API]()
-			if err != nil || cfg.Listen.DeleteUnusedAccounts != want {
-				t.Errorf("%s %q = %v %v", appEnv, value, cfg.Listen.DeleteUnusedAccounts, err)
-			}
 		}
 	}
 }

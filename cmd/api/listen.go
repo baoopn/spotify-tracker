@@ -181,26 +181,13 @@ func strOr(s *string) string {
 	return *s
 }
 
-// accountSweeper deletes the unused Clerk accounts of invite link claims; nil
-// when listen along or Clerk is off.
-func accountSweeper(cfg config.API, st *store.Store, rdb *redis.Client, auth *admin.Authenticator, log *slog.Logger) *listen.AccountSweeper {
-	if !cfg.Listen.Enabled || auth == nil || st == nil || rdb == nil {
-		return nil
-	}
-	log.Info("unused accounts of invite links", slog.Bool("delete", cfg.Listen.DeleteUnusedAccounts))
-	return listen.NewAccountSweeper(st, rdb, admin.NewLinkDirectory(auth), cfg.Listen.DeleteUnusedAccounts,
-		log.With(slog.String("component", "listen_accounts")))
-}
-
 // pruneListen deletes invite requests decided, and invite links ended, more
-// than 90 days ago, and then the unused accounts of link claims (run daily
-// with the analytics prune).
-func pruneListen(st *store.Store, sweeper *listen.AccountSweeper, log *slog.Logger) func(context.Context) {
+// than 90 days ago (run daily with the analytics prune).
+func pruneListen(st *store.Store, log *slog.Logger) func(context.Context) {
 	return func(ctx context.Context) {
 		if st == nil {
 			return
 		}
-		defer sweeper.Run(ctx)
 		if n, err := st.PruneListenRequests(ctx, 90*24*time.Hour); err != nil {
 			log.Warn("prune listen requests failed", logging.Err(err))
 		} else if n > 0 {

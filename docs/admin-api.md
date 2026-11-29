@@ -456,9 +456,6 @@ plus the usual `listener.invited`), `listener.request_dismissed` (`id`,
 `listener.resent` (`id`, `email`), `listener.revoked` (`id`, `email`,
 `clerk_cleanup`), `listener.regranted` (`id`, `email`), `listener.link_created`
 and `listener.link_cancelled` (`id`, `label`, `listener_id`),
-`listener.unused_account_deleting` and `listener.unused_account_deleted`
-(`clerk_user_id`, `email`; actor `system`; only with
-`LISTEN_DELETE_UNUSED_ACCOUNTS=true`),
 `listener.link_claimed` (`id`, `listener_id`; the actor is the claimed,
 unproven email), `settings.invite_email.updated` (`subject`),
 `settings.invite_email.reset`, `settings.invite_email.tested` (`ok`),
@@ -827,7 +824,7 @@ time-zone handling as the API analytics):
 `listener.invited`, `listener.resent`, `listener.revoked`, `listener.accepted` (see [Listeners](#listeners)),
 `listen.audio_synced` (see [Audio files](#audio-files)), `listener.requested`, `listener.request_invited`,
 `listener.request_dismissed`, `listener.regranted`, `listener.link_created`, `listener.link_cancelled`,
-`listener.link_claimed`, `listener.unused_account_deleting`, `listener.unused_account_deleted`, `settings.invite_email.updated`, `settings.invite_email.reset`,
+`listener.link_claimed`, `settings.invite_email.updated`, `settings.invite_email.reset`,
 `settings.invite_email.tested`.
 
 ## Playlists

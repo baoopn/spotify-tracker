@@ -141,25 +141,11 @@ func (l *Links) Claim(ctx context.Context, in ClaimInput) error {
 	if err := l.db.LinkClaimable(ctx, hash, in.Email, LinkMaxClaims); err != nil {
 		return err
 	}
-	err = l.claim(ctx, hash, in.Email)
-	if errors.Is(err, store.ErrAccountGone) {
-		// The account was deleted as unused since it was looked up. Look again:
-		// this try makes a new one.
-		err = l.claim(ctx, hash, in.Email)
-	}
-	if errors.Is(err, store.ErrAccountGone) {
-		return fmt.Errorf("%w: %w", ErrAccountsUnavailable, err)
-	}
-	return err
-}
-
-// claim makes the account, stores the claim and finishes it.
-func (l *Links) claim(ctx context.Context, hash []byte, email string) error {
-	acc, err := l.clerk.Lookup(ctx, email)
+	acc, err := l.clerk.Lookup(ctx, in.Email)
 	if err != nil {
 		return err
 	}
-	claim := store.LinkClaim{TokenHash: hash, Email: email}
+	claim := store.LinkClaim{TokenHash: hash, Email: in.Email}
 	claim.UserIDs, claim.Emails, claim.Refuse = acc.UserIDs, acc.Emails, acc.Refuse
 	// Nothing is created for an email the link may not have.
 	if err := l.db.CheckListenerClaim(ctx, claim, LinkMaxClaims); err != nil {
@@ -181,7 +167,7 @@ func (l *Links) claim(ctx context.Context, hash []byte, email string) error {
 		return err
 	}
 	if !c.Again {
-		if err := l.db.Audit(ctx, email, "listener.link_claimed", map[string]any{"id": c.LinkID, "listener_id": c.ListenerID}, ""); err != nil {
+		if err := l.db.Audit(ctx, in.Email, "listener.link_claimed", map[string]any{"id": c.LinkID, "listener_id": c.ListenerID}, ""); err != nil {
 			l.log.WarnContext(ctx, "audit write failed", logging.Err(err))
 		}
 	}
@@ -201,11 +187,10 @@ func (l *Links) createAccount(ctx context.Context, claim store.LinkClaim) (store
 	made, err := l.clerk.Create(ctx, claim.Email)
 	switch {
 	case err == nil:
-		// Recorded only here, where our own call made it: only recorded
-		// accounts are ever deleted as unused.
+		// Recorded only here, where our own call made it.
 		made.Email = claim.Email
 		if err := l.db.RecordLinkAccount(ctx, claim.TokenHash, made); err != nil {
-			l.log.ErrorContext(ctx, "recording the account of an invite link claim failed; it will never be deleted",
+			l.log.ErrorContext(ctx, "recording the account of an invite link claim failed",
 				slog.String("clerk_user_id", made.ClerkUserID), logging.Err(err))
 		}
 		return claim, nil

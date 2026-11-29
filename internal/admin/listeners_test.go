@@ -344,7 +344,6 @@ func TestInviteExistingAccountUndoesRoleOnInsertFailure(t *testing.T) {
 		status int
 	}{
 		{"conflict", store.ErrListenerExists, 409},
-		{"account just deleted", store.ErrAccountGone, 503},
 		{"db error", errors.New("db down"), 500},
 	} {
 		t.Run(c.name, func(t *testing.T) {

@@ -106,8 +106,7 @@ func (q *Queries) GetListener(ctx context.Context, id int64) (Listener, error) {
 }
 
 // CreateListener adds an invited listener. ErrListenerExists when a live row
-// already has the email or Clerk user, ErrAccountGone when the account was
-// just deleted as unused.
+// already has the email or Clerk user.
 func (s *Store) CreateListener(ctx context.Context, n NewListener) (Listener, error) {
 	var out Listener
 	email := strings.ToLower(strings.TrimSpace(n.Email))
@@ -115,7 +114,7 @@ func (s *Store) CreateListener(ctx context.Context, n NewListener) (Listener, er
 		if err := lockListenerLinks(ctx, q); err != nil {
 			return err
 		}
-		if err := adminInvites(ctx, q, email, n.ClerkUserID); err != nil {
+		if err := recordInvite(ctx, q, email, n.ClerkUserID); err != nil {
 			return err
 		}
 		l, err := scanListener(q.db.QueryRow(ctx, `INSERT INTO listeners
@@ -146,7 +145,7 @@ func (s *Store) SetListenerInvitation(ctx context.Context, id int64, email, invi
 			return listenerErr("set listener invitation", err)
 		}
 		out = l
-		return adminInvites(ctx, q, email, nil)
+		return recordInvite(ctx, q, email, nil)
 	})
 	return out, err
 }
@@ -168,7 +167,7 @@ func (s *Store) ApproveListener(ctx context.Context, id int64, email, clerkUserI
 			return listenerErr("approve listener", err)
 		}
 		out = l
-		return adminInvites(ctx, q, email, &clerkUserID)
+		return recordInvite(ctx, q, email, &clerkUserID)
 	})
 	return out, err
 }
@@ -250,7 +249,7 @@ func (s *Store) RegrantListener(ctx context.Context, id int64, g Regrant) (Liste
 			return listenerErr("regrant listener", err)
 		}
 		out = l
-		if err := adminInvites(ctx, q, l.Email, l.ClerkUserID); err != nil {
+		if err := recordInvite(ctx, q, l.Email, l.ClerkUserID); err != nil {
 			return err
 		}
 		return cancelLinksOf(ctx, q, id)
@@ -284,17 +283,12 @@ func (q *Queries) ListenerForUser(ctx context.Context, clerkUserID, email string
 //   - that link is cancelled, expired or claimed with another email, and no
 //     admin invited this email, or
 //   - the user or the email was revoked before (even under another email).
-//
-// ErrAccountGone when the account is being deleted as unused.
 func (s *Store) AcceptListener(ctx context.Context, id int64, clerkUserID, email string) (Listener, bool, error) {
 	var out Listener
 	accepted := false
 	email = strings.ToLower(strings.TrimSpace(email))
 	err := s.InTx(ctx, func(q *Queries) error {
 		if err := lockListenerLinks(ctx, q); err != nil {
-			return err
-		}
-		if err := accountsAlive(ctx, q, clerkUserID); err != nil {
 			return err
 		}
 		l, err := scanListener(q.db.QueryRow(ctx, `UPDATE listeners l
@@ -314,8 +308,7 @@ func (s *Store) AcceptListener(ctx context.Context, id int64, clerkUserID, email
 			return listenerErr("accept listener", err)
 		}
 		out, accepted = l, true
-		// A listener's account is never deleted as unused.
-		if err := keepLinkAccounts(ctx, q, l.Email, &clerkUserID); err != nil {
+		if err := recordBound(ctx, q, clerkUserID); err != nil {
 			return err
 		}
 		// The claimed link is used; any other open link of the row is over.

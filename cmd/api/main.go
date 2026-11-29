@@ -211,11 +211,10 @@ func wire(ctx context.Context, cfg config.API, pool *pgxpool.Pool, rdb *redis.Cl
 	warmer := &httpapi.LyricsWarmer{}
 	hookPrefetch(cfg, svc, prefetchHooksFor(lyricsRefresher, translator, albums, images, warmer), log)
 
-	auth := newAuthenticator(cfg, rdb, log)
 	grpcSrv, hs := grpcapi.NewServer(svc, mgr, cfg.InternalToken, log, cfg.IsDevelopment())
 	return &components{
 		ops:          opsSrv,
-		http:         newHTTPServer(cfg, st, rdb, recorder, adminAPI, auth, topCfg, brandCache, warmer, log),
+		http:         newHTTPServer(cfg, st, rdb, recorder, adminAPI, newAuthenticator(cfg, rdb, log), topCfg, brandCache, warmer, log),
 		grpc:         grpcSrv,
 		health:       hs,
 		alerts:       checker,
@@ -226,7 +225,7 @@ func wire(ctx context.Context, cfg config.API, pool *pgxpool.Pool, rdb *redis.Cl
 		translator:   translator,
 		topPlaylists: topRunner,
 		listenSync:   listenSync,
-		prune:        pruneListen(st, accountSweeper(cfg, st, rdb, auth, log), log),
+		prune:        pruneListen(st, log),
 		brand:        brandCache,
 	}, nil
 }

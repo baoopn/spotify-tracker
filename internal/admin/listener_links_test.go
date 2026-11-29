@@ -362,12 +362,6 @@ func TestListenerAcceptRefused(t *testing.T) {
 	if rec.Code != 403 || l != nil || ls.rows[0].Status != store.ListenerInvited || len(ls.audit.calls) != 0 {
 		t.Errorf("accept = %d %s, row %+v", rec.Code, rec.Body, ls.rows[0])
 	}
-	// Their account is being deleted as unused.
-	ls.rows[0].Email, ls.beforeAccept, ls.acceptErr = "ann@example.com", nil, store.ErrAccountGone
-	if rec, _ := serveListener(a, ls, "user_a", nil); rec.Code != 503 {
-		t.Errorf("account being deleted = %d %s", rec.Code, rec.Body)
-	}
-	ls.acceptErr = nil
 	// Or deletes the row (a takeover).
 	ls.rows[0].Email = "ann@example.com"
 	ls.beforeAccept = func() { ls.rows = nil }

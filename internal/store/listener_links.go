@@ -270,8 +270,7 @@ func (q *Queries) LinkClaimable(ctx context.Context, hash []byte, email string, 
 // with that email. ErrLinkInvalid for a link that cannot be claimed
 // (maxClaims counts every attempt with another email, refused ones too), and
 // ErrLinkEmail when the email or its accounts are revoked or belong to
-// another live listener (or c.Refuse). ErrAccountGone when an account of it
-// was just deleted as unused.
+// another live listener (or c.Refuse).
 func (s *Store) ClaimListenerLink(ctx context.Context, c LinkClaim, maxClaims int) (ClaimedLink, error) {
 	return s.claimLink(ctx, c, maxClaims, false)
 }
@@ -314,19 +313,11 @@ func (s *Store) claimLink(ctx context.Context, c LinkClaim, maxClaims int, check
 			_, err := q.db.Exec(ctx, `UPDATE listener_links SET claims = claims + 1 WHERE id = $1`, l.id)
 			return err
 		}
-		if err := accountsAlive(ctx, q, c.UserIDs...); err != nil {
-			return err
-		}
 		if err := claimRow(ctx, q, c.Email, l, dead, &out); err != nil {
 			return err
 		}
 		if check {
 			return errCheckOnly
-		}
-		// The email's account is in use again: the wait starts over.
-		if _, err := q.db.Exec(ctx, `UPDATE listener_link_accounts SET candidate_since = NULL
-			WHERE email = $1 AND candidate_since IS NOT NULL AND deleted_at IS NULL`, c.Email); err != nil {
-			return fmt.Errorf("claimed account: %w", err)
 		}
 		_, err = q.db.Exec(ctx, `UPDATE listener_links SET listener_id = $2, claimed_email = $3,
 			claims = claims + CASE WHEN claimed_email = $3 THEN 0 ELSE 1 END WHERE id = $1`, l.id, out.ListenerID, c.Email)

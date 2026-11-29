@@ -225,14 +225,11 @@ func listenerExists(w http.ResponseWriter) {
 // inviteFailed writes the response when the row of an invite, resend or
 // re-grant could not be stored.
 func (a *API) inviteFailed(w http.ResponseWriter, r *http.Request, err error) {
-	switch {
-	case errors.Is(err, store.ErrListenerExists):
+	if errors.Is(err, store.ErrListenerExists) {
 		listenerExists(w)
-	case errors.Is(err, store.ErrAccountGone):
-		writeError(w, http.StatusServiceUnavailable, "clerk_unavailable", "their unused account was just deleted; try again")
-	default:
-		a.internal(w, r, err)
+		return
 	}
+	a.internal(w, r, err)
 }
 
 // invite invites a validated email: an existing Clerk account gets the

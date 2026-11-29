@@ -26,26 +26,21 @@ ALTER TABLE listeners ADD COLUMN via_link boolean NOT NULL DEFAULT false;
 ALTER TABLE listeners ADD COLUMN invited_email text;
 ALTER TABLE listeners ADD COLUMN invited_user_id text;
 UPDATE listeners SET invited_email = email, invited_user_id = clerk_user_id;
+-- Records only, nothing reads them yet: unused accounts that claims create stay for now. What a
+-- later cleanup must know cannot be found out afterwards, so it is written down from the start.
 -- Every email an admin ever invited (invited_email above can be overwritten).
 CREATE TABLE listener_invited_emails (email text PRIMARY KEY);
 INSERT INTO listener_invited_emails SELECT DISTINCT email FROM listeners;
--- Clerk accounts our own create call made for a claim: the only ones that may ever be deleted as
--- unused. No foreign keys: a record outlives its link and listener rows.
+-- Clerk accounts our own create call made for a claim; bound_at: a listener row was ever bound to
+-- it. No foreign keys: a record outlives its link and listener rows.
 CREATE TABLE listener_link_accounts (
     clerk_user_id      text        PRIMARY KEY,
     link_id            bigint,
     email              text        NOT NULL CHECK (email = lower(email)),
     account_created_at timestamptz NOT NULL,
     created_at         timestamptz NOT NULL DEFAULT now(),
-    candidate_since    timestamptz,
-    last_attempt_at    timestamptz,
-    -- Committed before the delete call: until it is resolved the account may or may not be gone.
-    delete_started_at  timestamptz,
-    deleted_at         timestamptz,
-    kept_reason        text,
-    CHECK (deleted_at IS NULL OR kept_reason IS NULL)
+    bound_at           timestamptz
 );
-CREATE INDEX listener_link_accounts_email_idx ON listener_link_accounts (email);
 -- +goose StatementEnd
 
 -- +goose Down

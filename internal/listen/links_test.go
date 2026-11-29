@@ -24,7 +24,6 @@ type fakeLinkStore struct {
 	recorded   []store.LinkAccount
 	recordHash []byte
 	recordErr  error
-	goneOnce   bool // the first claim answers ErrAccountGone
 }
 
 func (f *fakeLinkStore) LinkClaimable(_ context.Context, _ []byte, _ string, maxClaims int) error {
@@ -51,10 +50,6 @@ func (f *fakeLinkStore) CheckListenerClaim(_ context.Context, c store.LinkClaim,
 
 func (f *fakeLinkStore) ClaimListenerLink(_ context.Context, c store.LinkClaim, _ int) (store.ClaimedLink, error) {
 	f.calls = append(f.calls, "claim")
-	if f.goneOnce {
-		f.goneOnce = false
-		return store.ClaimedLink{}, store.ErrAccountGone
-	}
 	f.got = c
 	if c.Refuse {
 		return store.ClaimedLink{}, store.ErrLinkEmail
@@ -230,21 +225,6 @@ func TestClaimRecordsCreatedAccount(t *testing.T) {
 	h.db.recordErr = errors.New("db down")
 	if err := h.l.Claim(ctx, h.in); err != nil || !strings.Contains(h.logs.String(), "level=ERROR") || !strings.Contains(h.logs.String(), "user_new") {
 		t.Errorf("record failure = %v, logs %s", err, h.logs.String())
-	}
-	// The account was deleted between the lookup and the claim: the claim looks
-	// again and makes a new one.
-	h = newTestLinks(t)
-	h.dir.acc, h.dir.again = LinkAccounts{Owned: true, UserIDs: []string{"user_old"}}, &LinkAccounts{}
-	h.db.goneOnce = true
-	if err := h.l.Claim(ctx, h.in); err != nil || len(h.db.recorded) != 1 ||
-		strings.Join(h.db.calls, ",") != "claimable,lookup,check,claim,lookup,check,create ann@example.com,claim" {
-		t.Errorf("raced = %v, calls %v", err, h.db.calls)
-	}
-	// Clerk still lists it: a temporary problem, after one more look.
-	h = newTestLinks(t)
-	h.dir.acc.Owned, h.db.claim = true, store.ErrAccountGone
-	if err := h.l.Claim(ctx, h.in); !errors.Is(err, ErrAccountsUnavailable) || h.dir.lookups != 2 {
-		t.Errorf("gone = %v after %d lookups", err, h.dir.lookups)
 	}
 }
 

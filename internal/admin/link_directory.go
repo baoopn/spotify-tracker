@@ -19,8 +19,7 @@ import (
 
 // LinkDirectory is what an invite link claim may do in Clerk: find the
 // accounts with an email, create one (no role, no password), and revoke an
-// invitation. It cannot sign anyone in and never changes an account. It also
-// deletes accounts it created that nobody ever used (see InspectUnused).
+// invitation. It cannot sign anyone in and never changes an account.
 //
 // Clerk marks the email of an account made through its Backend API as
 // verified. That lets nobody in: the account has no password and no session
@@ -32,13 +31,11 @@ type LinkDirectory struct {
 	list   func(ctx context.Context, p *user.ListParams) (*clerk.UserList, error)
 	create func(ctx context.Context, p *user.CreateParams) (*clerk.User, error)
 	revoke func(ctx context.Context, id string) error
-	unused unusedReads
 }
 
 // NewLinkDirectory builds a LinkDirectory; auth knows the admins.
 func NewLinkDirectory(auth *Authenticator) *LinkDirectory {
-	return &LinkDirectory{auth: auth, list: user.List, create: user.Create, revoke: sdkListenerClerk{}.RevokeInvitation,
-		unused: clerkUnusedReads()}
+	return &LinkDirectory{auth: auth, list: user.List, create: user.Create, revoke: sdkListenerClerk{}.RevokeInvitation}
 }
 
 // Lookup finds the Clerk accounts with email (reading only). Owned is set when

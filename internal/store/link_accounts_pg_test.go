@@ -129,12 +129,34 @@ func TestPGUnusedAccountEndedLink(t *testing.T) {
 	if len(x.ripen()) != 0 {
 		t.Error("a claimed account is a candidate")
 	}
-	exec(t, x.pool, `UPDATE listener_links SET expires_at = now() - interval '91 days'`)
+	exec(t, x.pool, `UPDATE listener_links SET expires_at = now() - interval '59 minutes'`)
 	if len(x.ripen()) != 0 {
-		t.Error("the pending row still has the email")
+		t.Error("the link ended less than an hour ago")
 	}
-	if _, _, err := x.st.PruneListenerLinks(ctx, 90*24*time.Hour); err != nil {
+	exec(t, x.pool, `UPDATE listener_links SET expires_at = now() - interval '61 minutes'`)
+	if ids := x.ripen(); len(ids) != 1 {
+		t.Errorf("an ended link = %v", ids)
+	}
+	// A marked candidate whose row got a link since waits for that one too.
+	row := x.count(`SELECT id FROM listeners`)
+	id, _ := x.link(int64(row))
+	if asked, _ := x.decide("user_ann", store.LinkAccountVerdict{Gone: true}, nil); asked {
+		t.Error("decided with an open link for the row")
+	}
+	if _, err := x.st.CancelListenerLink(ctx, id); err != nil {
 		t.Fatal(err)
+	}
+	if asked, _ := x.decide("user_ann", store.LinkAccountVerdict{Gone: true}, nil); asked {
+		t.Error("decided right after that link was cancelled")
+	}
+	exec(t, x.pool, `UPDATE listener_links SET cancelled_at = now() - interval '61 minutes' WHERE id = $1`, id)
+	if asked, _ := x.decide("user_ann", store.LinkAccountVerdict{}, nil); !asked {
+		t.Error("not decided an hour later")
+	}
+	// The record outlives link and row.
+	exec(t, x.pool, `UPDATE listener_links SET cancelled_at = NULL, expires_at = now() - interval '91 days'`)
+	if _, rows, err := x.st.PruneListenerLinks(ctx, 90*24*time.Hour); err != nil || rows != 1 {
+		t.Fatal(rows, err)
 	}
 	if ids := x.ripen(); len(ids) != 1 {
 		t.Errorf("after the prune = %v", ids)
@@ -142,27 +164,124 @@ func TestPGUnusedAccountEndedLink(t *testing.T) {
 	// Revoked before it was accepted.
 	x.resetAccounts()
 	_, hash = x.link(0)
-	row := x.mustClaim(hash, "ann@example.com")
+	revoked := x.mustClaim(hash, "ann@example.com")
 	x.account("user_ann", "ann@example.com", hash)
-	if _, err := x.st.RevokeListener(ctx, row); err != nil {
+	if _, err := x.st.RevokeListener(ctx, revoked); err != nil {
 		t.Fatal(err)
 	}
+	exec(t, x.pool, `UPDATE listener_links SET cancelled_at = now() - interval '61 minutes'`)
 	if ids := x.ripen(); len(ids) != 1 {
 		t.Errorf("revoked = %v", ids)
 	}
 	// Accepted: bound, so kept for good, also after a revoke.
 	x.resetAccounts()
 	_, hash = x.link(0)
-	row = x.mustClaim(hash, "ann@example.com")
+	accepted := x.mustClaim(hash, "ann@example.com")
 	x.account("user_ann", "ann@example.com", hash)
-	if !x.accept(row, "user_ann", "ann@example.com") {
+	if !x.accept(accepted, "user_ann", "ann@example.com") {
 		t.Fatal("setup")
 	}
-	if _, err := x.st.RevokeListener(ctx, row); err != nil {
+	if _, err := x.st.RevokeListener(ctx, accepted); err != nil {
 		t.Fatal(err)
 	}
 	if ids := x.ripen(); len(ids) != 0 || x.state("user_ann") != "kept invited" {
 		t.Errorf("accepted then revoked = %v %s", ids, x.state("user_ann"))
+	}
+}
+
+// Pending rows that are more than what ended links left still block.
+func TestPGUnusedAccountPendingRows(t *testing.T) {
+	x := newLinkTest(t)
+	for name, sql := range map[string]string{
+		"bound to another account": `UPDATE listeners SET clerk_user_id = 'user_other'`,
+		"invitation":               `UPDATE listeners SET clerk_invitation_id = 'inv_1'`,
+		"accepted once":            `UPDATE listeners SET accepted_at = now()`,
+		"not from a link":          `UPDATE listeners SET via_link = false`,
+		"admin invited another":    `UPDATE listeners SET invited_email = 'x@example.com'`,
+		"active":                   `UPDATE listeners SET status = 'active', clerk_user_id = 'user_other', accepted_at = now()`,
+	} {
+		x.resetAccounts()
+		_, hash := x.link(0)
+		x.mustClaim(hash, "ann@example.com")
+		x.account("user_ann", "ann@example.com", hash)
+		exec(t, x.pool, `UPDATE listener_links SET expires_at = now() - interval '2 hours'`)
+		if len(x.ripen()) != 1 {
+			t.Fatal("setup")
+		}
+		exec(t, x.pool, sql)
+		if asked, _ := x.decide("user_ann", store.LinkAccountVerdict{Gone: true}, nil); asked || len(x.ripen()) != 0 {
+			t.Errorf("%s: %s", name, x.state("user_ann"))
+		}
+	}
+}
+
+// A friend comes back with a new link and the same email after the account
+// was deleted, or while it is: the row is taken over and a new account works.
+func TestPGUnusedAccountFriendReturns(t *testing.T) {
+	x := newLinkTest(t)
+	ctx := context.Background()
+	for _, racing := range []bool{false, true} {
+		x.resetAccounts()
+		_, hash := x.link(0)
+		row := x.mustClaim(hash, "ann@example.com")
+		x.account("user_old", "ann@example.com", hash)
+		exec(t, x.pool, `UPDATE listener_links SET expires_at = now() - interval '2 hours'`)
+		if len(x.ripen()) != 1 {
+			t.Fatal("setup")
+		}
+		id, fresh := x.link(0)
+		started, release := make(chan struct{}), make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			err := x.st.DecideLinkAccount(ctx, "user_old", time.Hour, func(context.Context, store.LinkAccount) (store.LinkAccountVerdict, error) {
+				close(started)
+				<-release
+				return store.LinkAccountVerdict{Gone: true}, nil
+			})
+			if err != nil {
+				t.Error(err)
+			}
+		})
+		<-started
+		if racing {
+			// The claim found the old account and waits for the decision.
+			wg.Go(func() {
+				if _, err := x.claim(fresh, "ann@example.com", "user_old"); !errors.Is(err, store.ErrAccountGone) {
+					t.Errorf("racing claim = %v", err)
+				}
+			})
+			time.Sleep(100 * time.Millisecond)
+		}
+		close(release)
+		wg.Wait()
+		if x.state("user_old") != "deleted" {
+			t.Fatalf("old account: %s", x.state("user_old"))
+		}
+		// The (next) try finds no account and makes one.
+		x.account("user_new", "ann@example.com", fresh)
+		if got := x.mustClaim(fresh, "ann@example.com"); got != row {
+			t.Errorf("row %d, want %d", got, row)
+		}
+		if len(x.ripen()) != 0 || x.state("user_new") != "used" {
+			t.Errorf("new account: %s", x.state("user_new"))
+		}
+		if !x.accept(row, "user_new", "ann@example.com") || x.status(id) != "used" || x.count(`SELECT COUNT(*) FROM listeners`) != 1 {
+			t.Errorf("not accepted, link %s", x.status(id))
+		}
+	}
+	// The claim first: nothing is deleted.
+	x.resetAccounts()
+	_, hash := x.link(0)
+	x.mustClaim(hash, "ann@example.com")
+	x.account("user_old", "ann@example.com", hash)
+	exec(t, x.pool, `UPDATE listener_links SET expires_at = now() - interval '2 hours'`)
+	x.ripen()
+	_, fresh := x.link(0)
+	if _, err := x.claim(fresh, "ann@example.com", "user_old"); err != nil {
+		t.Fatal(err)
+	}
+	if asked, err := x.decide("user_old", store.LinkAccountVerdict{Gone: true}, nil); asked || err != nil || x.state("user_old") != "used" {
+		t.Errorf("decided after the claim: %v %v", asked, err)
 	}
 }
 

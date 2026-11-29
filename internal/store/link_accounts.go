@@ -39,11 +39,15 @@ const (
 	// the account, at any time: the account stays for good.
 	linkAccountInvited = `EXISTS (SELECT 1 FROM listeners l WHERE l.invited_email = a.email
 		OR l.clerk_user_id = a.clerk_user_id OR l.invited_user_id = a.clerk_user_id)`
-	// linkAccountUnused: no live listener has the email or the account, and no
-	// open link is claimed with the email.
+	// linkAccountUnused: no live listener has the email or the account, other
+	// than a pending row that only links made, and no link that could let the
+	// email in (claimed with it, or for a row with it) is open or ended less
+	// than an hour ago. Such a row with all its links ended is never accepted.
 	linkAccountUnused = `NOT EXISTS (SELECT 1 FROM listeners l WHERE l.status IN ('invited', 'active')
-			AND (l.email = a.email OR l.clerk_user_id = a.clerk_user_id))
-		AND NOT EXISTS (SELECT 1 FROM listener_links k WHERE k.claimed_email = a.email AND ` + linkOpen + `)`
+			AND (l.email = a.email OR l.clerk_user_id = a.clerk_user_id) AND NOT (` + linksOnlyRow + `))
+		AND NOT EXISTS (SELECT 1 FROM listener_links k LEFT JOIN listeners r ON r.id = k.listener_id
+			WHERE (k.claimed_email = a.email OR r.email = a.email)
+				AND COALESCE(k.used_at, LEAST(k.cancelled_at, k.expires_at)) > now() - interval '1 hour')`
 )
 
 // MarkLinkAccounts updates which recorded accounts are candidates for

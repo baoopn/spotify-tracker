@@ -141,15 +141,29 @@ func (l *Links) Claim(ctx context.Context, in ClaimInput) error {
 	if err := l.db.LinkClaimable(ctx, hash, in.Email, LinkMaxClaims); err != nil {
 		return err
 	}
-	acc, err := l.clerk.Lookup(ctx, in.Email)
+	err = l.claim(ctx, hash, in.Email)
+	if errors.Is(err, store.ErrAccountGone) {
+		// The account was deleted as unused since it was looked up. Look again:
+		// this try makes a new one.
+		err = l.claim(ctx, hash, in.Email)
+	}
+	if errors.Is(err, store.ErrAccountGone) {
+		return fmt.Errorf("%w: %w", ErrAccountsUnavailable, err)
+	}
+	return err
+}
+
+// claim makes the account, stores the claim and finishes it.
+func (l *Links) claim(ctx context.Context, hash []byte, email string) error {
+	acc, err := l.clerk.Lookup(ctx, email)
 	if err != nil {
 		return err
 	}
-	claim := store.LinkClaim{TokenHash: hash, Email: in.Email}
+	claim := store.LinkClaim{TokenHash: hash, Email: email}
 	claim.UserIDs, claim.Emails, claim.Refuse = acc.UserIDs, acc.Emails, acc.Refuse
 	// Nothing is created for an email the link may not have.
 	if err := l.db.CheckListenerClaim(ctx, claim, LinkMaxClaims); err != nil {
-		return accountGone(err)
+		return err
 	}
 	// From here on finish even if the visitor leaves: an account is not left
 	// without its claim.
@@ -164,10 +178,10 @@ func (l *Links) Claim(ctx context.Context, in ClaimInput) error {
 	}
 	c, err := l.db.ClaimListenerLink(ctx, claim, LinkMaxClaims)
 	if err != nil {
-		return accountGone(err)
+		return err
 	}
 	if !c.Again {
-		if err := l.db.Audit(ctx, in.Email, "listener.link_claimed", map[string]any{"id": c.LinkID, "listener_id": c.ListenerID}, ""); err != nil {
+		if err := l.db.Audit(ctx, email, "listener.link_claimed", map[string]any{"id": c.LinkID, "listener_id": c.ListenerID}, ""); err != nil {
 			l.log.WarnContext(ctx, "audit write failed", logging.Err(err))
 		}
 	}
@@ -209,13 +223,4 @@ func (l *Links) createAccount(ctx context.Context, claim store.LinkClaim) (store
 	}
 	claim.UserIDs, claim.Emails, claim.Refuse = acc.UserIDs, acc.Emails, acc.Refuse || !acc.Owned
 	return claim, nil
-}
-
-// accountGone makes a claim whose account was just deleted as unused a
-// temporary problem: the next try makes a new account.
-func accountGone(err error) error {
-	if errors.Is(err, store.ErrAccountGone) {
-		return fmt.Errorf("%w: %w", ErrAccountsUnavailable, err)
-	}
-	return err
 }

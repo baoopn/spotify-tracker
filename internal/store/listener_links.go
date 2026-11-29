@@ -69,6 +69,12 @@ type NewListenerLink struct {
 // linkOpen is the condition of a link that can still be claimed or used.
 const linkOpen = `used_at IS NULL AND cancelled_at IS NULL AND expires_at > now()`
 
+// linksOnlyRow is the condition of a pending row (listeners l) whose access
+// exists only through its links: never accepted or bound, with no invitation,
+// and no admin ever invited it.
+const linksOnlyRow = `l.status = 'invited' AND l.via_link AND l.invited_email IS NULL
+	AND l.clerk_user_id IS NULL AND l.clerk_invitation_id IS NULL AND l.accepted_at IS NULL`
+
 const listenerLinkColumns = `id, label, listener_id, claimed_email,
 	CASE WHEN used_at IS NOT NULL THEN 'used' WHEN cancelled_at IS NOT NULL THEN 'cancelled'
 		WHEN expires_at <= now() THEN 'expired' WHEN claimed_email IS NOT NULL THEN 'claimed' ELSE 'open' END,
@@ -339,8 +345,7 @@ func (s *Store) claimLink(ctx context.Context, c LinkClaim, maxClaims int, check
 func endedRow(ctx context.Context, q *Queries, email string, own *int64) (*int64, error) {
 	var id int64
 	err := q.db.QueryRow(ctx, `SELECT id FROM listeners l
-		WHERE email = $1 AND status = 'invited' AND via_link AND invited_email IS NULL
-			AND clerk_user_id IS NULL AND clerk_invitation_id IS NULL AND accepted_at IS NULL
+		WHERE email = $1 AND `+linksOnlyRow+`
 			AND id IS DISTINCT FROM $2::bigint
 			AND NOT EXISTS (SELECT 1 FROM listener_links k WHERE k.listener_id = l.id AND `+linkOpen+`)
 		FOR UPDATE`, email, own).Scan(&id)
@@ -433,8 +438,7 @@ func (s *Store) PruneListenerLinks(ctx context.Context, age time.Duration) (link
 			return fmt.Errorf("prune listener links: %w", err)
 		}
 		links = tag.RowsAffected()
-		tag, err = q.db.Exec(ctx, `DELETE FROM listeners l WHERE status = 'invited' AND via_link AND invited_email IS NULL
-			AND clerk_user_id IS NULL AND clerk_invitation_id IS NULL AND accepted_at IS NULL
+		tag, err = q.db.Exec(ctx, `DELETE FROM listeners l WHERE `+linksOnlyRow+`
 			AND NOT EXISTS (SELECT 1 FROM listener_links k WHERE k.listener_id = l.id)`)
 		if err != nil {
 			return fmt.Errorf("prune left listeners: %w", err)

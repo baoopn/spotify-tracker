@@ -1022,11 +1022,16 @@ Clerk instance may serve other apps:
   that existed before, are never recorded. When recording fails, the log says
   so (ERROR) and the account is never deleted.
 - A record is a candidate while no invited or active listener row has its email
-  or account and no open link is claimed with the email. It must have been one
-  for an hour; a new claim of the email starts that over. An email an admin
+  or account. A pending row whose access exists only through links (made by
+  one, never accepted, bound, emailed or invited by an admin) does not count,
+  once every link of it, and every link claimed with the email, ended at least
+  an hour ago. The record must also have been a candidate for an hour; a new
+  claim of the email starts that over. An email an admin
   ever invited (invite, Resend, Re-grant) or an account bound to a listener is
-  kept for good. A pending row of an ended link still has the email, so its
-  account waits for that row to be pruned.
+  kept for good.
+- A friend who comes back with a new link and the same email takes that row
+  over, and the claim makes a new account. A claim that meets the deletion
+  looks the account up again and makes a new one.
 - Right before deleting, the account is read from Clerk again. It must be
   exactly as it was created: never signed in, no session of any status, no
   metadata, role, name, username, password, second factor, phone, passkey,
@@ -1035,8 +1040,8 @@ Clerk instance may serve other apps:
   when we recorded it. Anything else, or a field that is missing from the
   reply, keeps it for good (`kept_reason`).
 - The database is rechecked, Clerk is asked and the account is deleted under
-  the lock that claims, invites and re-grants take. Whoever looked the account
-  up before its deletion gets 503 `clerk_unavailable` and tries again.
+  the lock that claims, invites and re-grants take. An invite or re-grant
+  that looked the account up before its deletion gets 503 `clerk_unavailable` and tries again.
 - At most 20 deletions per run, 10 s per account, on one replica (a Redis
   lock). A Clerk error leaves the account for the next run, and three in a row
   end the run. An account that Clerk no longer has counts as done.

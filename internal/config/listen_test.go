@@ -1,10 +1,13 @@
 package config
 
 import (
+	"os"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/caarlos0/env/v11"
 )
 
 func validListen() Listen {
@@ -147,6 +150,22 @@ func TestTurnstileValidate(t *testing.T) {
 		}
 		if err != nil && strings.Contains(err.Error(), both.SecretKey) {
 			t.Errorf("%s: secret in the error", c.name)
+		}
+	}
+}
+
+// The kill switch of deleting unused accounts: on unless set to false.
+func TestDeleteUnusedAccounts(t *testing.T) {
+	for value, want := range map[string]bool{"": true, "true": true, "false": false} {
+		t.Setenv("LISTEN_DELETE_UNUSED_ACCOUNTS", value)
+		if value == "" {
+			if err := os.Unsetenv("LISTEN_DELETE_UNUSED_ACCOUNTS"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var l Listen
+		if err := env.Parse(&l); err != nil || l.DeleteUnusedAccounts != want {
+			t.Errorf("%q = %v %v", value, l.DeleteUnusedAccounts, err)
 		}
 	}
 }

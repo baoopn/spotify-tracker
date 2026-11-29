@@ -466,7 +466,7 @@ func TestPGPruneListenerLinks(t *testing.T) {
 	}
 	recent, _ := x.link(0)
 	exec(t, x.pool, `UPDATE listener_links SET used_at = now() - interval '89 days', expires_at = now() - interval '95 days' WHERE id = $1`, recent)
-	n, err := x.st.PruneListenerLinks(context.Background(), 90*24*time.Hour)
+	n, _, err := x.st.PruneListenerLinks(context.Background(), 90*24*time.Hour)
 	if err != nil || n != 4 || x.status(keep) == "missing" || x.status(recent) == "missing" {
 		t.Errorf("pruned %d %v", n, err)
 	}

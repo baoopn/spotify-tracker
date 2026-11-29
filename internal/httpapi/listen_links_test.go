@@ -50,6 +50,9 @@ func TestListenClaimEndpoint(t *testing.T) {
 		{listen.ErrLinkInvalid, 410, "link_invalid"},
 		{listen.ErrEmailNotUsable, 409, "email_not_usable"},
 		{fmt.Errorf("%w: 500", listen.ErrAccountsUnavailable), 503, "clerk_unavailable"},
+		{fmt.Errorf("%w: %w", listen.ErrAccountsUnavailable, context.DeadlineExceeded), 503, "clerk_unavailable"},
+		{fmt.Errorf("claim: %w", context.DeadlineExceeded), 503, "clerk_unavailable"},
+		{fmt.Errorf("%w: %w", listen.ErrTurnstileUnavailable, context.DeadlineExceeded), 503, "turnstile_unavailable"},
 		{listen.ErrTurnstileUnavailable, 503, "turnstile_unavailable"},
 		{listen.ErrTurnstileFailed, 422, "validation_failed"},
 		{listen.ErrRateLimited{RetryAfter: time.Minute}, 429, "rate_limited"},
@@ -114,6 +117,31 @@ func TestListenClaimTurnstileAndLogs(t *testing.T) {
 	}
 	if logs.Len() == 0 || strings.Contains(logs.String(), "secret") {
 		t.Errorf("no logs, or a token was logged: %s", logs.String())
+	}
+}
+
+// The request's own deadline is an outage too, a visitor who left is not.
+func TestListenClaimDeadlineAndCancel(t *testing.T) {
+	for _, c := range []struct {
+		ctx  func() (context.Context, context.CancelFunc)
+		code int
+	}{
+		{func() (context.Context, context.CancelFunc) { return context.WithTimeout(context.Background(), 0) }, 503},
+		{func() (context.Context, context.CancelFunc) {
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			return ctx, cancel
+		}, 499},
+	} {
+		ctx, cancel := c.ctx()
+		cl := &fakeClaimer{err: fmt.Errorf("%w: %w", listen.ErrAccountsUnavailable, ctx.Err())}
+		h := listenRouter(&ListenOptions{Enabled: true, Links: cl}, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, claimPath, strings.NewReader(`{"token":"t","email":"a@example.com"}`)).WithContext(ctx))
+		if rec.Code != c.code {
+			t.Errorf("%v = %d %s", ctx.Err(), rec.Code, rec.Body)
+		}
+		cancel()
 	}
 }
 

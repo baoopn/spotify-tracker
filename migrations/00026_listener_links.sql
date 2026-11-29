@@ -19,17 +19,36 @@ CREATE TABLE listener_links (
     CHECK (used_at IS NULL OR cancelled_at IS NULL)
 );
 CREATE INDEX listener_links_listener_idx ON listener_links (listener_id) WHERE listener_id IS NOT NULL;
--- True when the row's email came from a link: until accepted, its access ends with that link
--- (unless an admin emailed an invitation since), and it never lets a revoked person in.
+-- The email (and Clerk account, if any) an admin invited; NULL for a row only links made. While a
+-- pending row's email is another one, it came from a link: its access ends with that link.
+-- via_link: the email came from a link, so a revoked person is never accepted with it.
 ALTER TABLE listeners ADD COLUMN via_link boolean NOT NULL DEFAULT false;
--- True while only links made the row (no admin invited it): when its links have all ended, a new
--- link may take its email over.
-ALTER TABLE listeners ADD COLUMN link_created boolean NOT NULL DEFAULT false;
+ALTER TABLE listeners ADD COLUMN invited_email text;
+ALTER TABLE listeners ADD COLUMN invited_user_id text;
+UPDATE listeners SET invited_email = email, invited_user_id = clerk_user_id;
+-- Clerk accounts our own create call made for a claim: the only ones that may ever be deleted as
+-- unused. No foreign keys: a record outlives its link and listener rows.
+CREATE TABLE listener_link_accounts (
+    clerk_user_id      text        PRIMARY KEY,
+    link_id            bigint,
+    email              text        NOT NULL CHECK (email = lower(email)),
+    account_created_at timestamptz NOT NULL,
+    created_at         timestamptz NOT NULL DEFAULT now(),
+    candidate_since    timestamptz,
+    deleted_at         timestamptz,
+    kept_reason        text,
+    CHECK (deleted_at IS NULL OR kept_reason IS NULL)
+);
+CREATE INDEX listener_link_accounts_email_idx ON listener_link_accounts (email);
 -- +goose StatementEnd
 
 -- +goose Down
 -- +goose StatementBegin
-ALTER TABLE listeners DROP COLUMN link_created;
+DROP TABLE listener_link_accounts;
+-- Without links nothing would limit a pending row whose email came from one.
+DELETE FROM listeners WHERE status = 'invited' AND invited_email IS DISTINCT FROM email;
+ALTER TABLE listeners DROP COLUMN invited_user_id;
+ALTER TABLE listeners DROP COLUMN invited_email;
 ALTER TABLE listeners DROP COLUMN via_link;
 DROP TABLE listener_links;
 -- +goose StatementEnd

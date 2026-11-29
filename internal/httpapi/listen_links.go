@@ -59,7 +59,10 @@ func (h *Handler) listenClaim(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusGone, "link_invalid", "this invite link is not valid any more")
 	case errors.Is(err, listen.ErrEmailNotUsable):
 		writeError(w, http.StatusConflict, "email_not_usable", "this email cannot be used with this link")
-	case errors.Is(err, listen.ErrAccountsUnavailable) && r.Context().Err() == nil:
+	case errors.Is(err, context.Canceled) || errors.Is(r.Context().Err(), context.Canceled):
+		h.listenFormError(w, r, err) // the visitor left
+	case errors.Is(err, listen.ErrAccountsUnavailable),
+		errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, listen.ErrTurnstileUnavailable):
 		h.log.WarnContext(r.Context(), "invite link claim: clerk unavailable", logging.Err(err))
 		writeError(w, http.StatusServiceUnavailable, "clerk_unavailable", "sign-in is not available right now; try again soon")
 	default:

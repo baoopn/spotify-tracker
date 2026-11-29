@@ -21,6 +21,9 @@ var (
 	ErrLinkNotOpen = errors.New("invite link is not open")
 	// ErrTooManyLinks means too many links are open; nothing was stored.
 	ErrTooManyLinks = errors.New("too many open invite links")
+	// ErrListenerWasRevoked means the person has a revoked row: Re-grant is
+	// the only way back.
+	ErrListenerWasRevoked = errors.New("listener was revoked before")
 	// ErrListenerNotPending means the listener is not waiting to accept.
 	ErrListenerNotPending = errors.New("listener is not pending")
 )
@@ -83,8 +86,8 @@ func scanListenerLink(row pgx.Row) (ListenerLink, error) {
 }
 
 // CreateListenerLink adds a link. With a ListenerID the row must be invited
-// (domain.ErrNotFound, ErrListenerNotPending) and its earlier open links are
-// cancelled. ErrTooManyLinks when maxOpen links are open already.
+// (domain.ErrNotFound, ErrListenerNotPending), never revoked before
+// (ErrListenerWasRevoked), and its earlier open links are cancelled. ErrTooManyLinks when maxOpen links are open already.
 func (s *Store) CreateListenerLink(ctx context.Context, n NewListenerLink, maxOpen int) (ListenerLink, error) {
 	var out ListenerLink
 	err := s.InTx(ctx, func(q *Queries) error {
@@ -92,13 +95,19 @@ func (s *Store) CreateListenerLink(ctx context.Context, n NewListenerLink, maxOp
 			return err
 		}
 		if n.ListenerID != nil {
-			var status string
-			err := q.db.QueryRow(ctx, `SELECT status FROM listeners WHERE id = $1 FOR UPDATE`, *n.ListenerID).Scan(&status)
+			var status, email, user string
+			err := q.db.QueryRow(ctx, `SELECT status, email, COALESCE(clerk_user_id, '') FROM listeners WHERE id = $1 FOR UPDATE`,
+				*n.ListenerID).Scan(&status, &email, &user)
 			if err != nil {
 				return listenerErr("link listener", err)
 			}
 			if status != ListenerInvited {
 				return ErrListenerNotPending
+			}
+			if revoked, err := q.WasRevoked(ctx, email, user); err != nil {
+				return err
+			} else if revoked {
+				return ErrListenerWasRevoked // no claim of it could succeed
 			}
 			if err := cancelLinksOf(ctx, q, *n.ListenerID); err != nil {
 				return err
@@ -246,8 +255,23 @@ func (q *Queries) LinkClaimable(ctx context.Context, hash []byte, email string, 
 // with that email. ErrLinkInvalid for a link that cannot be claimed
 // (maxClaims counts every attempt with another email, refused ones too), and
 // ErrLinkEmail when the email or its accounts are revoked or belong to
-// another live listener (or c.Refuse).
+// another live listener (or c.Refuse). ErrAccountGone when an account of it
+// was just deleted as unused.
 func (s *Store) ClaimListenerLink(ctx context.Context, c LinkClaim, maxClaims int) (ClaimedLink, error) {
+	return s.claimLink(ctx, c, maxClaims, false)
+}
+
+// errCheckOnly rolls a claim back after a successful check.
+var errCheckOnly = errors.New("check only")
+
+// CheckListenerClaim reports what ClaimListenerLink would answer, without
+// claiming. A refused attempt still counts.
+func (s *Store) CheckListenerClaim(ctx context.Context, c LinkClaim, maxClaims int) error {
+	_, err := s.claimLink(ctx, c, maxClaims, true)
+	return err
+}
+
+func (s *Store) claimLink(ctx context.Context, c LinkClaim, maxClaims int, check bool) (ClaimedLink, error) {
 	var out ClaimedLink
 	refused := false
 	err := s.InTx(ctx, func(q *Queries) error {
@@ -275,8 +299,19 @@ func (s *Store) ClaimListenerLink(ctx context.Context, c LinkClaim, maxClaims in
 			_, err := q.db.Exec(ctx, `UPDATE listener_links SET claims = claims + 1 WHERE id = $1`, l.id)
 			return err
 		}
+		if err := accountsAlive(ctx, q, c.UserIDs...); err != nil {
+			return err
+		}
 		if err := claimRow(ctx, q, c.Email, l, dead, &out); err != nil {
 			return err
+		}
+		if check {
+			return errCheckOnly
+		}
+		// The email's account is in use again: the wait starts over.
+		if _, err := q.db.Exec(ctx, `UPDATE listener_link_accounts SET candidate_since = NULL
+			WHERE email = $1 AND candidate_since IS NOT NULL AND deleted_at IS NULL`, c.Email); err != nil {
+			return fmt.Errorf("claimed account: %w", err)
 		}
 		_, err = q.db.Exec(ctx, `UPDATE listener_links SET listener_id = $2, claimed_email = $3,
 			claims = claims + CASE WHEN claimed_email = $3 THEN 0 ELSE 1 END WHERE id = $1`, l.id, out.ListenerID, c.Email)
@@ -286,6 +321,8 @@ func (s *Store) ClaimListenerLink(ctx context.Context, c LinkClaim, maxClaims in
 		return nil
 	})
 	switch {
+	case errors.Is(err, errCheckOnly):
+		return ClaimedLink{}, nil
 	case errors.Is(err, ErrListenerExists): // an admin invited the email meanwhile
 		return ClaimedLink{}, ErrLinkEmail
 	case err != nil:
@@ -297,12 +334,12 @@ func (s *Store) ClaimListenerLink(ctx context.Context, c LinkClaim, maxClaims in
 }
 
 // endedRow finds (and locks) the pending row with email that links made and
-// then left: never accepted or bound, no admin invited it (an emailed
-// invitation makes it theirs), and all its links have ended. nil for none.
+// then left: never accepted or bound, no admin ever invited it (invited_email),
+// and all its links have ended. nil for none.
 func endedRow(ctx context.Context, q *Queries, email string, own *int64) (*int64, error) {
 	var id int64
 	err := q.db.QueryRow(ctx, `SELECT id FROM listeners l
-		WHERE email = $1 AND status = 'invited' AND link_created AND via_link
+		WHERE email = $1 AND status = 'invited' AND via_link AND invited_email IS NULL
 			AND clerk_user_id IS NULL AND clerk_invitation_id IS NULL AND accepted_at IS NULL
 			AND id IS DISTINCT FROM $2::bigint
 			AND NOT EXISTS (SELECT 1 FROM listener_links k WHERE k.listener_id = l.id AND `+linkOpen+`)
@@ -341,8 +378,8 @@ func claimRow(ctx context.Context, q *Queries, email string, l openLink, dead *i
 		return nil
 	}
 	if l.listenerID == nil {
-		err := q.db.QueryRow(ctx, `INSERT INTO listeners (email, invited_by, via_link, link_created)
-			VALUES ($1, $2, true, true) RETURNING id`,
+		err := q.db.QueryRow(ctx, `INSERT INTO listeners (email, invited_by, via_link)
+			VALUES ($1, $2, true) RETURNING id`,
 			email, l.createdBy).Scan(&out.ListenerID)
 		if err != nil {
 			return listenerErr("create claimed listener", err)
@@ -359,13 +396,20 @@ func claimRow(ctx context.Context, q *Queries, email string, l openLink, dead *i
 			return fmt.Errorf("delete ended listener: %w", err)
 		}
 	}
-	// The same email keeps what the row already was (an admin's own invite
-	// stays one); another email makes it link-created, bound to no account.
-	err := q.db.QueryRow(ctx, `UPDATE listeners l SET email = $2, via_link = l.via_link OR l.email <> $2,
-			clerk_user_id = CASE WHEN l.email = $2 THEN l.clerk_user_id END, clerk_invitation_id = NULL
-		FROM (SELECT id, clerk_invitation_id FROM listeners WHERE id = $1 FOR UPDATE) old
-		WHERE l.id = old.id AND l.status = 'invited' RETURNING l.id, old.clerk_invitation_id`, *l.listenerID, email).
-		Scan(&out.ListenerID, &out.OldInvitationID)
+	// A repeat changes nothing: an invitation an admin sent since stays.
+	// The same email on the link's first claim keeps what the row was; another
+	// one came from the link, unless it is the email the admin invited, which
+	// gets the admin's invite back (with its account, if it had one). Its
+	// emailed invitation is gone then, but it is accepted after a sign-in with
+	// that email, link or no link.
+	err := q.db.QueryRow(ctx, `UPDATE listeners l SET email = $2,
+			via_link = CASE WHEN l.email = $2 THEN l.via_link ELSE l.invited_email IS DISTINCT FROM $2 END,
+			clerk_user_id = CASE WHEN l.email = $2 THEN l.clerk_user_id WHEN l.invited_email = $2 THEN l.invited_user_id END,
+			clerk_invitation_id = CASE WHEN $3 AND l.email = $2 THEN l.clerk_invitation_id END
+		FROM (SELECT id, email, clerk_invitation_id FROM listeners WHERE id = $1 FOR UPDATE) old
+		WHERE l.id = old.id AND l.status = 'invited'
+		RETURNING l.id, CASE WHEN $3 AND old.email = $2 THEN NULL ELSE old.clerk_invitation_id END`,
+		*l.listenerID, email, out.Again).Scan(&out.ListenerID, &out.OldInvitationID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrLinkInvalid
 	}
@@ -376,12 +420,27 @@ func claimRow(ctx context.Context, q *Queries, email string, l openLink, dead *i
 }
 
 // PruneListenerLinks deletes links that ended (used, cancelled or expired)
-// more than age ago.
-func (q *Queries) PruneListenerLinks(ctx context.Context, age time.Duration) (int64, error) {
-	tag, err := q.db.Exec(ctx, `DELETE FROM listener_links WHERE COALESCE(used_at, LEAST(cancelled_at, expires_at)) < $1`,
-		time.Now().Add(-age))
-	if err != nil {
-		return 0, fmt.Errorf("prune listener links: %w", err)
-	}
-	return tag.RowsAffected(), nil
+// more than age ago, and the pending rows only links made whose links are then
+// all gone. It returns how many links and rows were deleted.
+func (s *Store) PruneListenerLinks(ctx context.Context, age time.Duration) (links, rows int64, err error) {
+	err = s.InTx(ctx, func(q *Queries) error {
+		if err := lockListenerLinks(ctx, q); err != nil {
+			return err
+		}
+		tag, err := q.db.Exec(ctx, `DELETE FROM listener_links WHERE COALESCE(used_at, LEAST(cancelled_at, expires_at)) < $1`,
+			time.Now().Add(-age))
+		if err != nil {
+			return fmt.Errorf("prune listener links: %w", err)
+		}
+		links = tag.RowsAffected()
+		tag, err = q.db.Exec(ctx, `DELETE FROM listeners l WHERE status = 'invited' AND via_link AND invited_email IS NULL
+			AND clerk_user_id IS NULL AND clerk_invitation_id IS NULL AND accepted_at IS NULL
+			AND NOT EXISTS (SELECT 1 FROM listener_links k WHERE k.listener_id = l.id)`)
+		if err != nil {
+			return fmt.Errorf("prune left listeners: %w", err)
+		}
+		rows = tag.RowsAffected()
+		return nil
+	})
+	return links, rows, err
 }

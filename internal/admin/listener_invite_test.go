@@ -27,6 +27,7 @@ type fakeMailer struct {
 	err      error
 	sent     []sentMail
 	deadline bool
+	onSend   func()
 }
 
 func (m *fakeMailer) Usable(context.Context) bool { return m.usable }
@@ -34,6 +35,9 @@ func (m *fakeMailer) Usable(context.Context) bool { return m.usable }
 func (m *fakeMailer) Send(ctx context.Context, to []string, e notify.Email) error {
 	_, m.deadline = ctx.Deadline()
 	m.sent = append(m.sent, sentMail{to, e})
+	if m.onSend != nil {
+		m.onSend()
+	}
 	return m.err
 }
 

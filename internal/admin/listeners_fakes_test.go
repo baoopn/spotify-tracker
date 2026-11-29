@@ -61,9 +61,12 @@ func (f *fakeListeners) get(id int64) (store.Listener, error) {
 	return store.Listener{}, domain.ErrNotFound
 }
 
-func (f *fakeListeners) CreateListener(_ context.Context, n store.NewListener) (store.Listener, error) {
+func (f *fakeListeners) CreateListener(ctx context.Context, n store.NewListener) (store.Listener, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if ctx.Err() != nil {
+		return store.Listener{}, ctx.Err()
+	}
 	if f.err != nil {
 		return store.Listener{}, f.err
 	}
@@ -112,6 +115,32 @@ func (f *fakeListeners) RevokeListener(_ context.Context, id int64) (store.Liste
 		}
 	}
 	return store.Listener{}, domain.ErrNotFound
+}
+
+func (f *fakeListeners) ApproveListener(_ context.Context, id int64, email, userID string) (store.Listener, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if _, dup := f.live(func(l store.Listener) bool { return l.ID != id && l.ClerkUserID != nil && *l.ClerkUserID == userID }); dup {
+		return store.Listener{}, store.ErrListenerExists
+	}
+	for i, l := range f.rows {
+		if l.ID == id && l.Status == store.ListenerInvited && l.Email == email {
+			f.rows[i].ClerkUserID, f.rows[i].ClerkInvitationID, f.rows[i].ViaLink = &userID, nil, false
+			return f.rows[i], nil
+		}
+	}
+	return store.Listener{}, domain.ErrNotFound
+}
+
+func (f *fakeListeners) WasRevoked(_ context.Context, email, userID string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, l := range f.rows {
+		if l.Status == store.ListenerRevoked && (l.Email == email || userID != "" && l.ClerkUserID != nil && *l.ClerkUserID == userID) {
+			return true, nil
+		}
+	}
+	return false, f.err
 }
 
 func (f *fakeListeners) RegrantListener(_ context.Context, id int64, g store.Regrant) (store.Listener, error) {
@@ -220,6 +249,7 @@ type fakeClerk struct {
 	n         int
 	notified  []bool // Invite's notify, per call
 	noLink    bool   // Invite returns no link
+	link      string // Invite returns this link
 }
 
 // inviteLink is the (secret) link of the fake's nth invitation.
@@ -235,6 +265,9 @@ func (c *fakeClerk) Invite(_ context.Context, email, redirect string, notify boo
 	c.notified = append(c.notified, notify)
 	c.invites = append(c.invites, email+" "+redirect)
 	link := inviteLink(c.n)
+	if c.link != "" {
+		link = c.link
+	}
 	if c.noLink {
 		link = ""
 	}

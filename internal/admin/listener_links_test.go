@@ -127,7 +127,7 @@ func TestCreateLinkErrors(t *testing.T) {
 		code   string
 	}{
 		{domain.ErrNotFound, 404, "not_found"}, {store.ErrListenerNotPending, 409, "not_pending"},
-		{store.ErrTooManyLinks, 409, "too_many_links"}, {errors.New("db"), 500, "internal"},
+		{store.ErrTooManyLinks, 409, "too_many_links"}, {store.ErrListenerWasRevoked, 409, "was_revoked"}, {errors.New("db"), 500, "internal"},
 	} {
 		h.links.err = c.err
 		if code, out := h.do(t, "POST", "/admin/api/listeners/links", `{}`); code != c.status || errCode(t, out) != c.code || out["url"] != nil {
@@ -174,7 +174,7 @@ func newTestDirectory(t *testing.T) (*LinkDirectory, *[]*user.CreateParams) {
 	d.list = func(context.Context, *user.ListParams) (*clerk.UserList, error) { return &clerk.UserList{}, nil }
 	d.create = func(_ context.Context, p *user.CreateParams) (*clerk.User, error) {
 		created = append(created, p)
-		return &clerk.User{}, nil
+		return &clerk.User{ID: "user_new", CreatedAt: 1700000000123}, nil
 	}
 	return d, &created
 }
@@ -213,9 +213,29 @@ func TestLinkDirectoryLookup(t *testing.T) {
 		if err != nil || got.Refuse != c.refuse || len(*created) != 0 {
 			t.Errorf("%s = %+v %v", c.name, got, err)
 		}
+		if got.Owned != (c.u != nil && !c.refuse) && !c.refuse {
+			t.Errorf("%s: owned %v", c.name, got.Owned)
+		}
 		if c.u != nil && !c.refuse && (len(got.UserIDs) != 1 || got.UserIDs[0] != c.u.ID || len(got.Emails) != 1) {
 			t.Errorf("%s = %+v", c.name, got)
 		}
+	}
+	// An unverified address is no ownership, but still a reason to refuse.
+	du, _ := newTestDirectory(t)
+	unverified := verifiedUser("user_u", "other@example.com", "")
+	unverified.EmailAddresses = append(unverified.EmailAddresses, unverifiedEmail("ann@example.com"), &clerk.EmailAddress{EmailAddress: "x@example.com"})
+	du.list = func(_ context.Context, p *user.ListParams) (*clerk.UserList, error) {
+		if p.Limit == nil || *p.Limit < 100 {
+			t.Error("only Clerk's first page is asked for")
+		}
+		return &clerk.UserList{Users: []*clerk.User{unverified}}, nil
+	}
+	if got, err := du.Lookup(context.Background(), "ann@example.com"); err != nil || got.Owned || got.Refuse || len(got.UserIDs) != 1 || len(got.Emails) != 3 {
+		t.Errorf("unverified = %+v %v", got, err)
+	}
+	unverified.Banned = true
+	if got, _ := du.Lookup(context.Background(), "ann@example.com"); !got.Refuse {
+		t.Error("a banned account with the unverified email was not refused")
 	}
 	// Another admin role name in this app: "admin" is still refused.
 	d, _ := newTestDirectory(t)
@@ -231,8 +251,9 @@ func TestLinkDirectoryLookup(t *testing.T) {
 
 func TestLinkDirectoryCreate(t *testing.T) {
 	d, created := newTestDirectory(t)
-	if err := d.Create(context.Background(), "ann@example.com"); err != nil {
-		t.Fatal(err)
+	made, err := d.Create(context.Background(), "ann@example.com")
+	if err != nil || made.ClerkUserID != "user_new" || made.Email != "ann@example.com" || made.AccountCreatedAt.UnixMilli() != 1700000000123 {
+		t.Fatalf("created = %+v %v", made, err)
 	}
 	// Only the email: no role, no metadata, no password, no sign-up rule
 	// skipped.
@@ -246,18 +267,85 @@ func TestLinkDirectoryCreate(t *testing.T) {
 		return &clerk.APIErrorResponse{HTTPStatusCode: status, Errors: []clerk.Error{{Code: code}}}
 	}
 	for _, c := range []struct{ err, want error }{
-		{apiErr(422, "form_identifier_exists"), nil},
-		{apiErr(422, "form_param_format_invalid"), listen.ErrEmailNotUsable},
-		{apiErr(400, "x"), listen.ErrEmailNotUsable},
+		{apiErr(422, "form_identifier_exists"), listen.ErrAccountExists},
+		{apiErr(422, "form_email_address_blocked"), listen.ErrEmailNotUsable},
+		{apiErr(403, "not_allowed_access"), listen.ErrEmailNotUsable},
+		{&clerk.APIErrorResponse{HTTPStatusCode: 422, Errors: []clerk.Error{{Code: "form_param_format_invalid",
+			Meta: json.RawMessage(`{"param_name":"email_address"}`)}}}, listen.ErrEmailNotUsable},
+		// The instance, not the address: never the visitor's fault.
+		{&clerk.APIErrorResponse{HTTPStatusCode: 422, Errors: []clerk.Error{{Code: "form_param_format_invalid",
+			Meta: json.RawMessage(`{"param_name":"username"}`)}}}, listen.ErrAccountsUnavailable},
+		{apiErr(422, "form_param_format_invalid"), listen.ErrAccountsUnavailable},
+		{apiErr(422, "form_data_missing"), listen.ErrAccountsUnavailable},
+		{apiErr(422, "form_password_pwned"), listen.ErrAccountsUnavailable},
+		{apiErr(400, "x"), listen.ErrAccountsUnavailable},
 		{apiErr(401, "x"), listen.ErrAccountsUnavailable},
 		{apiErr(429, "x"), listen.ErrAccountsUnavailable},
 		{apiErr(500, "x"), listen.ErrAccountsUnavailable},
 		{errors.New("dial"), listen.ErrAccountsUnavailable},
 	} {
 		d.create = func(context.Context, *user.CreateParams) (*clerk.User, error) { return nil, c.err }
-		if err := d.Create(context.Background(), "ann@example.com"); !errors.Is(err, c.want) {
+		if a, err := d.Create(context.Background(), "ann@example.com"); !errors.Is(err, c.want) || a.ClerkUserID != "" {
 			t.Errorf("%v = %v", c.err, err)
 		}
+	}
+}
+
+func unverifiedEmail(addr string) *clerk.EmailAddress {
+	return &clerk.EmailAddress{EmailAddress: addr, Verification: &clerk.Verification{Status: "unverified"}}
+}
+
+// clerkServer stands in for Clerk's Backend API, behind the real SDK.
+func clerkServer(t *testing.T, h http.HandlerFunc) {
+	t.Helper()
+	srv := httptest.NewServer(h)
+	clerk.SetBackend(clerk.NewBackend(&clerk.BackendConfig{URL: &srv.URL, HTTPClient: srv.Client(), Key: clerk.String("test")}))
+	t.Cleanup(func() {
+		srv.Close()
+		clerk.SetBackend(clerk.NewBackend(&clerk.BackendConfig{}))
+	})
+}
+
+// FindUser binds only to an account whose address is verified, whatever
+// Clerk lists first.
+func TestFindUserNeedsVerifiedEmail(t *testing.T) {
+	email := func(addr, status string) string {
+		return `{"id":"e","email_address":"` + addr + `","verification":{"status":"` + status + `"}}`
+	}
+	u := func(id, role string, emails ...string) string {
+		return `{"id":"` + id + `","public_metadata":{"role":"` + role + `"},"email_addresses":[` + strings.Join(emails, ",") + `]}`
+	}
+	squatter := u("user_x", "", email("x@example.com", "verified"), email("ann@example.com", "unverified"))
+	none := u("user_n", "", `{"id":"e","email_address":"ann@example.com","verification":null}`)
+	for _, c := range []struct {
+		users []string
+		id    string
+	}{
+		{nil, ""}, {[]string{squatter}, ""}, {[]string{none}, ""},
+		{[]string{squatter, none, u("user_a", "listener", email("Ann@Example.com", "verified"))}, "user_a"},
+	} {
+		clerkServer(t, func(w http.ResponseWriter, r *http.Request) {
+			body := `[` + strings.Join(c.users, ",") + `]`
+			if strings.HasSuffix(r.URL.Path, "/count") {
+				body = `{"total_count":1}`
+			}
+			_, _ = w.Write([]byte(body))
+		})
+		id, role, found, err := sdkListenerClerk{}.FindUser(context.Background(), "ann@example.com")
+		if err != nil || id != c.id || found != (c.id != "") || (found && role != "listener") {
+			t.Errorf("%v = %q %q %v %v", c.users, id, role, found, err)
+		}
+	}
+	// A network error does not show the email (it is in the URL's query).
+	url := "http://127.0.0.1:1"
+	clerk.SetBackend(clerk.NewBackend(&clerk.BackendConfig{URL: &url, Key: clerk.String("test")}))
+	_, _, _, err := sdkListenerClerk{}.FindUser(context.Background(), "ann@example.com")
+	if err == nil || strings.Contains(err.Error(), "ann") {
+		t.Errorf("network error = %v", err)
+	}
+	a, _ := newTestAuth(t, nil)
+	if _, err := NewLinkDirectory(a).Lookup(context.Background(), "ann@example.com"); err == nil || strings.Contains(err.Error(), "ann") {
+		t.Errorf("lookup network error = %v", err)
 	}
 }
 
@@ -273,5 +361,11 @@ func TestListenerAcceptRefused(t *testing.T) {
 	rec, l := serveListener(a, ls, "user_a", nil)
 	if rec.Code != 403 || l != nil || ls.rows[0].Status != store.ListenerInvited || len(ls.audit.calls) != 0 {
 		t.Errorf("accept = %d %s, row %+v", rec.Code, rec.Body, ls.rows[0])
+	}
+	// Or deletes the row (a takeover).
+	ls.rows[0].Email = "ann@example.com"
+	ls.beforeAccept = func() { ls.rows = nil }
+	if rec, _ := serveListener(a, ls, "user_a", nil); rec.Code != 403 {
+		t.Errorf("deleted row = %d %s", rec.Code, rec.Body)
 	}
 }

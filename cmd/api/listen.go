@@ -193,10 +193,10 @@ func pruneListen(st *store.Store, log *slog.Logger) func(context.Context) {
 		} else if n > 0 {
 			log.Info("pruned listen requests", slog.Int64("deleted", n))
 		}
-		if n, err := st.PruneListenerLinks(ctx, 90*24*time.Hour); err != nil {
+		if n, rows, err := st.PruneListenerLinks(ctx, 90*24*time.Hour); err != nil {
 			log.Warn("prune invite links failed", logging.Err(err))
-		} else if n > 0 {
-			log.Info("pruned invite links", slog.Int64("deleted", n))
+		} else if n+rows > 0 {
+			log.Info("pruned invite links", slog.Int64("deleted", n), slog.Int64("left_rows", rows))
 		}
 	}
 }

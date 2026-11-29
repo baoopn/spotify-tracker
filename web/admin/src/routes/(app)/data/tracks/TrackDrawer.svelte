@@ -52,8 +52,9 @@
 			: ''
 	);
 
-	// The check may have recorded a new file: refresh the lists, once per track.
-	const foundId = $derived(file?.available ? trackId : null);
+	// A file with no size was just found in the bucket (and is now recorded):
+	// refresh the lists, once per track.
+	const foundId = $derived(file?.available && file.size_bytes == null ? trackId : null);
 	let refreshedFor: string | null = null;
 	$effect(() => {
 		if (!foundId || foundId === refreshedFor) return;

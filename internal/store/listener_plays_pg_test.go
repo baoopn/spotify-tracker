@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -70,19 +71,35 @@ func TestPGListenerPlays(t *testing.T) {
 		exec(t, pool, `UPDATE listener_plays SET started_at = now() - $2::interval, last_heard_at = now() - $3::interval
 			WHERE listener_id = $1`, id, start, last)
 	}
+	// within checks a play against the cap (the time since it started plus
+	// 20 s) by the database's clock, however slow the test runs; 1 ms is the
+	// rounding.
+	within := func(id int64) bool {
+		t.Helper()
+		var ok bool
+		err := pool.QueryRow(ctx, `SELECT bool_and(heard_ms <= EXTRACT(EPOCH FROM clock_timestamp() - started_at) * 1000 + 20000 + 1)
+			FROM listener_plays WHERE listener_id = $1`, id).Scan(&ok)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
 	l := newListener("ann@example.com")
 
 	// New row: the delta as is, not counted yet.
+	began := time.Now()
 	record(l.ID, "long", 15000, 200000)
-	// Right away again: at most 5 s more (anti-inflation).
+	// Right away again: at most 5 s more than the time since (anti-inflation).
 	record(l.ID, "long", 15000, 200000)
-	if got := plays(t, pool, l.ID); len(got) != 1 || got[0].heard < 20000 || got[0].heard > 20100 || got[0].counted {
-		t.Fatalf("after clamp = %+v", got)
+	spent := int(time.Since(began).Milliseconds()) + 1
+	clamped := plays(t, pool, l.ID)
+	if len(clamped) != 1 || clamped[0].heard < 20000 || clamped[0].heard > 20000+spent || clamped[0].counted {
+		t.Fatalf("after clamp = %+v after %d ms", clamped, spent)
 	}
 	// A minute later: the full delta, and it reaches 30 s.
 	ago(l.ID, "60 seconds", "60 seconds")
 	record(l.ID, "long", 15000, 200000)
-	if got := plays(t, pool, l.ID); len(got) != 1 || got[0].heard < 35000 || got[0].heard > 35100 || !got[0].counted {
+	if got := plays(t, pool, l.ID); len(got) != 1 || got[0].heard != clamped[0].heard+15000 || !got[0].counted {
 		t.Fatalf("counted = %+v", got)
 	}
 	// After the 2-minute window: a new row.
@@ -110,7 +127,7 @@ func TestPGListenerPlays(t *testing.T) {
 	for range 10 {
 		record(fast.ID, "long", 20000, 200000)
 	}
-	if got := plays(t, pool, fast.ID); len(got) != 1 || got[0].heard > 22000 || got[0].counted {
+	if got := plays(t, pool, fast.ID); len(got) != 1 || !within(fast.ID) || got[0].counted {
 		t.Fatalf("rapid reports = %+v", got)
 	}
 
@@ -125,9 +142,9 @@ func TestPGListenerPlays(t *testing.T) {
 	record(late.ID, "short", 15000, 40000)
 	ago(late.ID, "10 seconds", "10 seconds")
 	extend(late.ID, "short", 15000)
-	// 15 s + min(15 s, 10 s + 5 s) = 30 s (the cap is 10 s + 20 s), past half
-	// of the 40 s song.
-	if got := plays(t, pool, late.ID); len(got) != 1 || got[0].heard < 29900 || got[0].heard > 30100 || !got[0].counted {
+	// 15 s + min(15 s, 10 s + 5 s) = 30 s exactly (time passing only raises
+	// the other bounds, the cap of 10 s + 20 s too), past half of the 40 s song.
+	if got := plays(t, pool, late.ID); len(got) != 1 || got[0].heard != 30000 || !got[0].counted {
 		t.Fatalf("late extend = %+v", got)
 	}
 	// The window does not slide: a late report keeps last_heard_at, so it
@@ -137,21 +154,25 @@ func TestPGListenerPlays(t *testing.T) {
 		late.ID).Scan(&kept); err != nil || !kept {
 		t.Errorf("late report moved last_heard_at: %v %v", kept, err)
 	}
-	// More late reports add nothing past the cap.
+	// More late reports add nothing past the cap, which grows only with the
+	// time that passes: two reports of 15 s add at most that time.
 	extend(late.ID, "short", 15000)
 	extend(late.ID, "short", 15000)
-	if got := plays(t, pool, late.ID); len(got) != 1 || got[0].heard > 30100 {
+	got := plays(t, pool, late.ID)
+	if len(got) != 1 || got[0].heard < 30000 || !within(late.ID) {
 		t.Fatalf("late reports past the cap = %+v", got)
 	}
+	capped := got[0].heard
 	ago(late.ID, "60 seconds", "40 seconds")
 	extend(late.ID, "short", 15000)
-	if got := plays(t, pool, late.ID); len(got) != 1 || got[0].heard > 30100 {
+	if got := plays(t, pool, late.ID); len(got) != 1 || got[0].heard != capped {
 		t.Fatalf("stale late flush extended: %+v", got)
 	}
 
 	// Concurrent reports for a new play: one row, no double count.
 	other := newListener("bob@example.com")
 	var wg sync.WaitGroup
+	began = time.Now()
 	for range 5 {
 		wg.Go(func() {
 			if err := st.RecordListenerProgress(ctx, other.ID, "long", 10000, 200000); err != nil {
@@ -160,7 +181,10 @@ func TestPGListenerPlays(t *testing.T) {
 		})
 	}
 	wg.Wait()
-	if got := plays(t, pool, other.ID); len(got) != 1 || got[0].heard > 10000+4*5100 || got[0].counted {
+	// One new play of 10 s; the four others add 5 s each plus the time that
+	// passed, within the cap (so it cannot count either).
+	spent = int(time.Since(began).Milliseconds()) + 4
+	if got := plays(t, pool, other.ID); len(got) != 1 || got[0].heard > 10000+4*5000+spent || !within(other.ID) || got[0].counted {
 		t.Fatalf("concurrent = %+v", got)
 	}
 

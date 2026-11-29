@@ -84,7 +84,7 @@
 
 {#if listenAuth.enabled}
 	{#if profile}
-		<div class="relative">
+		<div class="sm:relative">
 			<button
 				bind:this={button}
 				type="button"
@@ -113,7 +113,7 @@
 					role="menu"
 					tabindex="-1"
 					aria-label="Account"
-					class="print absolute top-[calc(100%+0.5rem)] right-0 z-40 w-64 max-w-[calc(100vw-2rem)] rounded-brand bg-paper-2 p-1.5"
+					class="print absolute top-[calc(100%-0.5rem)] right-0 z-40 w-64 max-w-[calc(100vw-2rem)] rounded-brand bg-paper-2 p-1.5 sm:top-[calc(100%+0.5rem)]"
 					onkeydown={onMenuKey}
 				>
 					<div class="border-b border-rule px-3 pt-2 pb-2.5" role="presentation">
@@ -155,7 +155,24 @@
 		<span class="skeleton block size-11 rounded-full!" aria-hidden="true"></span>
 	{:else if page.url.pathname !== SIGN_IN_PATH}
 		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- a site path (no base) -->
-		<a class="btn btn-secondary" href={signInHref(page.url.pathname + page.url.search)}>Sign in</a>
+		<a
+			class="btn btn-secondary max-[23rem]:w-11 max-[23rem]:min-w-11 max-[23rem]:px-0"
+			href={signInHref(page.url.pathname + page.url.search)}
+		>
+			<svg
+				viewBox="0 0 24 24"
+				class="hidden size-5 shrink-0 max-[23rem]:block"
+				fill="none"
+				stroke="currentColor"
+				stroke-width="1.75"
+				stroke-linecap="round"
+				stroke-linejoin="round"
+				aria-hidden="true"
+			>
+				<path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M10 8l4 4-4 4M14 12H4" />
+			</svg>
+			<span class="max-[23rem]:sr-only">Sign in</span>
+		</a>
 	{/if}
 {/if}
 

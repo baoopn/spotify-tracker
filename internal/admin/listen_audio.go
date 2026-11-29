@@ -59,6 +59,29 @@ func pageParams(w http.ResponseWriter, r *http.Request) (int, int, bool) {
 	return limit, offset, true
 }
 
+// States of the recorded audio files (audio_state of the tracks list).
+const (
+	audioStateOff       = "off"
+	audioStateNotSynced = "not_synced"
+	audioStateReady     = "ready"
+)
+
+// audioState says what has_audio: false means in the tracks list. It is off
+// when listen along or the storage is off, and not_synced when no complete
+// sync is known: no status (or it could not be read), or a failed sync with
+// no file count from an earlier one. A failed sync after a good one keeps
+// the old records, so it stays ready.
+func (a *API) audioState(ctx context.Context) string {
+	if !a.Listen.Enabled || !a.Listen.AudioConfigured || a.AudioSync == nil {
+		return audioStateOff
+	}
+	st, ok := a.AudioSync.Status(ctx)
+	if !ok || (st.LastError != "" && st.Files == 0) {
+		return audioStateNotSynced
+	}
+	return audioStateReady
+}
+
 type audioSummaryView struct {
 	Files           int64      `json:"files"`
 	TotalBytes      int64      `json:"total_bytes"`

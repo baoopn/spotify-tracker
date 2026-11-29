@@ -436,17 +436,22 @@ song playing now) with no row it also asks the bucket (the cached HEAD
 lookups of `/listen/audio`), so a file uploaded since the last sync shows at
 once; `size_bytes` is then null. It never signs or returns a URL, and is not
 audited. With listen along or the S3 storage off, every track is
-`available: false`.
+`available: false`. When the bucket check fails, the track is also
+`available: false` (the error is logged). The track drawer of the Tracks page
+uses this route too, with that track as the only ID, so the drawer may find a
+file that has no record yet.
 
-`GET /admin/api/tracks` also takes `audio=has|missing` (400 `invalid_audio`
-otherwise), and each row has `has_audio`.
+The Missing tab (`/listen/audio/missing`) lists only songs the owner has
+played. The audio filter of the Tracks page covers every track in the
+catalog, so the two totals differ. For that filter, `has_audio` and
+`audio_state`, see `GET /admin/api/tracks` in [Data](#data).
 
 ## Data
 
 | Method | Path | Query | Response |
 |---|---|---|---|
 | GET | `/admin/api/history` | `limit` (1–100, default 50), `cursor`, `q` (track/artist/album name or Spotify ID/link search) | `{ data: HistoryEntry[], next_cursor }`, `HistoryEntry = { id, played_at, updated_at, replay_count, track: TrackView }` |
-| GET | `/admin/api/tracks` | `q`, `status` (EnrichmentStatus), `lyrics` (LyricsFilter), `sort` (`plays`\|`last_played`\|`name`\|`created`), `order` (`asc`\|`desc`), `limit`, `offset` | `{ data: TrackRow[], total }`, `TrackRow = { track: TrackView, plays, last_played: string\|null, enrichment_status: EnrichmentStatus, lyrics_status: LyricsStatus, lyrics_synced: boolean, created_at }`; `400 invalid_status`, `400 invalid_lyrics` for unknown values |
+| GET | `/admin/api/tracks` | `q`, `status` (EnrichmentStatus), `lyrics` (LyricsFilter), `audio` (`has`\|`missing`), `sort` (`plays`\|`last_played`\|`name`\|`created`), `order` (`asc`\|`desc`), `limit`, `offset` | `{ data: TrackRow[], total, audio_state: "off"\|"not_synced"\|"ready" }`, `TrackRow = { track: TrackView, plays, last_played: string\|null, enrichment_status: EnrichmentStatus, lyrics_status: LyricsStatus, lyrics_synced: boolean, created_at, has_audio: boolean }`; `400 invalid_status`, `400 invalid_lyrics`, `400 invalid_audio` for unknown values |
 | GET | `/admin/api/tracks/{id}` | – | `TrackAdminDetail = TrackView & { plays, last_played, created_at, enrichment: { status, source, attempts, last_error, next_attempt_at, enriched_at, features: AudioFeatures, genres: Genre[] } \| null }` |
 | GET | `/admin/api/tracks/{id}/lyrics` | `synced` (`true`\|`false`, default false) | `TrackLyrics` (see [Lyrics](#lyrics)) |
 | GET | `/admin/api/lyrics/translation-queue` | – | `TranslationQueue` (see [Lyrics](#lyrics)) |
@@ -473,6 +478,20 @@ with no time-synced version, `found` = any found lyrics, `instrumental`.
 `lyrics_status` in `TrackRow` is `found`, `instrumental`, `not_found`, `error`,
 or `pending` when the track was never looked up; `lyrics_synced` is true when
 the lyrics have a time-synced version (as `has_synced` in `TrackLyrics`).
+
+`audio` on `/admin/api/tracks` keeps the tracks with (`has`) or without
+(`missing`) a recorded listen-along audio file, and works with the other
+filters. `has_audio` in `TrackRow` says the same per track. Both always
+describe the records in `track_audio`, whatever `audio_state` is. This route
+never asks the bucket. `audio_state` says how to read `has_audio: false`:
+
+- `off`: listen along is off or the S3 storage is not set up.
+- `not_synced`: no complete sync is known. No sync has run, the sync status
+  could not be read, or the last sync failed and no files are known from an
+  earlier one. `false` then means "not checked", not "no file".
+- `ready`: a complete sync is known, so `false` means "no file". A failed sync
+  after a good one keeps the old records and stays `ready`.
+
 `%` and `_` in `q` are literal. There is no index for this; the tables are small.
 A functional trigram index would need the `pg_trgm` extension.
 

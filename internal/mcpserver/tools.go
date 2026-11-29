@@ -105,9 +105,12 @@ var adminTools = []toolDef{
 		desc:   "Full play history, newest first, with search. Use next_cursor from the result as cursor for older plays.",
 		params: []param{limitParam(50, 100), cursorParam(), searchParam("Search by track, artist or album name, or a Spotify ID/URI.")}},
 	{name: "admin_tracks", title: "Tracks (admin)", path: "/tracks",
-		desc: "Every tracked track with play counts, enrichment status and lyrics state. Result has data and total; " +
-			"each row has lyrics_status (found, instrumental, not_found, error, or pending = not looked up yet) and " +
-			"lyrics_synced (true when the lyrics are time-synced). Use lyrics=missing to find songs to add lyrics to " +
+		desc: "Every tracked track with play counts, enrichment status and lyrics state. Result has data, total " +
+			"and audio_state; each row has lyrics_status (found, instrumental, not_found, error, or pending = not " +
+			"looked up yet), lyrics_synced (true when the lyrics are time-synced) and has_audio (true when a " +
+			"listen-along audio file is recorded for the track). audio_state: ready = the files were synced, so " +
+			"has_audio false means no file; not_synced = no complete sync is known, so has_audio false means not " +
+			"checked; off = listen along or its storage is off. Use lyrics=missing to find songs to add lyrics to " +
 			"with admin_set_lyrics.",
 		params: []param{
 			searchParam("Search by track, artist or album name, ISRC, or a Spotify ID/URI."),
@@ -117,6 +120,9 @@ var adminTools = []toolDef{
 				desc: "Only tracks with this lyrics state: missing = no lyrics to show (never looked up, not found, " +
 					"or the lookup failed); unsynced = found plain lyrics with no time-synced version; found = any " +
 					"found lyrics (synced or plain); instrumental = marked instrumental."},
+			{name: "audio", enum: []string{"has", "missing"},
+				desc: "Only tracks with (has) or without (missing) a recorded listen-along audio file. Check " +
+					"audio_state before reading missing as no file."},
 			{name: "sort", enum: []string{"plays", "last_played", "name", "created"}, def: "last_played", desc: "Sort column."},
 			{name: "order", enum: sortOrders, def: "desc", desc: "Sort direction."},
 			limitParam(25, 100), offsetParam(),

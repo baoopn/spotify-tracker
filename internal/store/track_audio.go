@@ -75,8 +75,15 @@ const (
 	AudioFilterMissing = "missing"
 )
 
+// hasAudioFile is the SQL condition "the track whose ID is in column col has
+// a recorded audio file". col is spliced into the SQL: it must be a trusted
+// constant identifier, never user input.
+func hasAudioFile(col string) string {
+	return `EXISTS (SELECT 1 FROM track_audio au WHERE au.track_id = ` + col + `)`
+}
+
 // hasAudio is true when track t has an audio file.
-const hasAudio = `EXISTS (SELECT 1 FROM track_audio au WHERE au.track_id = t.id)`
+var hasAudio = hasAudioFile("t.id")
 
 var audioFilters = map[string]string{
 	AudioFilterHas:     hasAudio,
@@ -316,7 +323,7 @@ func (q *Queries) MissingAudio(ctx context.Context, search string, limit, offset
 	base := `FROM listening_history h
 		JOIN tracks t ON t.id = h.track_id
 		LEFT JOIN albums al ON al.id = t.album_id
-		WHERE NOT EXISTS (SELECT 1 FROM track_audio au WHERE au.track_id = h.track_id) ` + filter + `
+		WHERE NOT ` + hasAudioFile("h.track_id") + ` ` + filter + `
 		GROUP BY h.track_id`
 	var total int64
 	if err := q.db.QueryRow(ctx, `SELECT COUNT(*) FROM (SELECT h.track_id `+base+`) x`, args...).Scan(&total); err != nil {
@@ -377,14 +384,14 @@ func (q *Queries) ListenStorageStats(ctx context.Context) (ListenStorage, error)
 	err := q.db.QueryRow(ctx, `
 		WITH played AS (SELECT DISTINCT track_id FROM listening_history),
 		recent AS (
-			SELECT h.replay_count, EXISTS (SELECT 1 FROM track_audio a WHERE a.track_id = h.track_id) AS has_audio
+			SELECT h.replay_count, `+hasAudioFile("h.track_id")+` AS has_audio
 			FROM listening_history h WHERE h.played_at >= now() - interval '30 days'
 		)
 		SELECT
 			(SELECT COUNT(*) FROM track_audio),
 			(SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM track_audio),
 			(SELECT COUNT(*) FROM played),
-			(SELECT COUNT(*) FROM played p JOIN track_audio a ON a.track_id = p.track_id),
+			(SELECT COUNT(*) FROM played p WHERE `+hasAudioFile("p.track_id")+`),
 			(SELECT COALESCE(SUM(replay_count), 0)::bigint FROM recent),
 			(SELECT COALESCE(SUM(replay_count) FILTER (WHERE has_audio), 0)::bigint FROM recent),
 			(SELECT COUNT(*) FROM track_audio WHERE first_seen_at >= now() - interval '7 days')`).

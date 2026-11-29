@@ -117,7 +117,9 @@ condition as `GET /admin/api/tracks?lyrics=missing`, which lists them.
 
 `up_next` is the private list of the next tracks of the Spotify queue, written by
 queue prefetch (null when nothing is queued, prefetch is off, or Redis fails;
-the overview never fails because of it). It is not on the public API.
+the overview never fails because of it). It is not on the public API; listeners
+can get only the ID and audio of the first track, shortly before it plays (see
+Listen along in `docs/architecture.md`).
 
 ```ts
 type UpNext = {

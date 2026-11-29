@@ -26,6 +26,9 @@ func TestReadUpNext(t *testing.T) {
 			t.Errorf("%s: got %+v, want nil", name, got)
 		}
 	}
+	if ReadUpNext(context.Background(), nil) != nil {
+		t.Error("nil client must give nil")
+	}
 	if (&API{}).upNext(context.Background()) != nil {
 		t.Error("no redis must give nil")
 	}

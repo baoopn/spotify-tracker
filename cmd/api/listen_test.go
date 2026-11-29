@@ -10,6 +10,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/redis/go-redis/v9"
+
 	"github.com/baoopn/spotify-tracker/internal/config"
 	"github.com/baoopn/spotify-tracker/internal/listen"
 	"github.com/baoopn/spotify-tracker/internal/staticsite"
@@ -118,6 +120,14 @@ func TestListenOptions(t *testing.T) {
 	o := listenOptions(cfg, nil, nil, nil, nil, nil, log)
 	if !o.Enabled || o.Auth != nil || o.Audio == nil {
 		t.Errorf("options = %+v", o)
+	}
+	if o.UpNext != nil {
+		t.Error("up next without Redis")
+	}
+	rdb := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", MaxRetries: -1, DialTimeout: 200 * time.Millisecond})
+	t.Cleanup(func() { _ = rdb.Close() })
+	if o := listenOptions(cfg, nil, rdb, nil, nil, nil, log); o.UpNext == nil || o.UpNext(t.Context()) != nil {
+		t.Error("up next with Redis down must be wired and give nil")
 	}
 	cfg.Listen.S3 = config.S3{}
 	if o := listenOptions(cfg, nil, nil, nil, nil, nil, log); o.Audio != nil {

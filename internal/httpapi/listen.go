@@ -8,6 +8,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/baoopn/spotify-tracker/internal/domain"
 	"github.com/baoopn/spotify-tracker/internal/listen"
 	"github.com/baoopn/spotify-tracker/internal/logging"
 )
@@ -25,6 +26,9 @@ type ListenOptions struct {
 	Me http.HandlerFunc
 	// Audio finds audio files; nil answers reason storage_unconfigured.
 	Audio AudioLocator
+	// UpNext returns the private queue list, nil when there is none; only its
+	// first track is used (see listenAudioNext). A nil func means no list.
+	UpNext func(ctx context.Context) *domain.UpNext
 	// Listener returns the invited listener Auth put in the context; ok is
 	// false for an admin previewing (nothing is stored for them).
 	Listener func(ctx context.Context) (ListenerIdentity, bool)
@@ -127,6 +131,7 @@ func (h *Handler) mountListen(r chi.Router) {
 			}
 			r.Get("/me", func(w http.ResponseWriter, r *http.Request) { o.Me(w, r) })
 			r.Get("/audio", h.listenAudio)
+			r.Get("/audio/next", h.listenAudioNext)
 			r.Post("/progress", h.listenProgress)
 			r.Get("/history", h.listenHistory)
 			r.Post("/presence", h.listenPresence)

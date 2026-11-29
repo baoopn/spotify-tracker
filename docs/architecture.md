@@ -655,8 +655,11 @@ default (`QUEUE_PREFETCH_ENABLED`).
   up in their next batch.
 - **Up next (private).** The list is kept in Redis (`playback:upnext`,
   5 min, cleared when nothing plays) and shown in the admin overview
-  (`up_next`) and the `admin_overview` MCP tool. It is never on the public
-  site or the public `now_playing` tool.
+  (`up_next`) and the `admin_overview` MCP tool. With listen along on, the
+  first track is also used for `GET /api/v1/listen/audio/next`: an allowed
+  listener can learn that one track ID up to 45 s before it plays (see
+  [Listen along](#listen-along)). The list is never on the public site or the
+  public `now_playing` tool.
 
 ## Top 50 playlists
 
@@ -773,8 +776,8 @@ Cloudflare R2, MinIO). The page has no link from `/`.
 without a Clerk account gets a Clerk invitation by email whose link lands on
 `/listen`; a person who already has an account just signs in there. The `listeners` table decides access, not Clerk:
 a row is `invited`, then `active` after the first signed-in request, or
-`revoked`. Every request to `/api/v1/listen/me` and `/api/v1/listen/audio`
-reads the row again, so a revoke takes effect on the next request. Admins can
+`revoked`. Every request to `/api/v1/listen/me`, `/api/v1/listen/audio` and
+`/api/v1/listen/audio/next` reads the row again, so a revoke takes effect on the next request. Admins can
 always listen along. The Clerk role `listener` (`public_metadata.role`) is set
 on invited accounts as a hint only: it never grants admin access, and
 `ADMIN_ROLE=listener` is rejected at startup.
@@ -788,8 +791,9 @@ all callers) and caches the answer in Redis: the found extension for an hour,
 extension and minute, for all listeners and the admin together). Errors are not
 cached. The API signs requests itself (AWS Signature Version 4, query
 parameters), so the browser fetches the
-file straight from the bucket. A URL is for the current track only and lives
-for `LISTEN_AUDIO_URL_TTL` (default 10 minutes) or until the song ends plus a
+file straight from the bucket. A URL is for the current track, or for the next one in
+the last 45 s of the current track. It lives
+for `LISTEN_AUDIO_URL_TTL` (default 10 minutes) or until that song ends plus a
 minute, whichever is longer, at most an hour. Upload the files yourself; the
 API only reads them. `S3_FORCE_PATH_STYLE=true` (the default)
 puts the bucket in the path. With `false` the bucket becomes part of the host
@@ -855,6 +859,9 @@ so the MCP server cannot reach them):
   uploaded while the song plays), `storage_unconfigured`
   or `unavailable` (the bucket did not answer; ask again in 30 s). A paused
   track still gets a URL.
+- `GET /api/v1/listen/audio/next`: the audio of the song up next,
+  `{ for_track_id, track_id, url, expires_at, content_type, reason }`. See Next
+  song below.
 - `POST /api/v1/listen/progress`: `{ track_id, heard_ms }`, the audio time
   heard since the last report (1 to 20000 ms), answers 204. See History below.
 - `GET /api/v1/listen/history?limit=&cursor=`: the caller's own counted plays,
@@ -867,16 +874,44 @@ With listen along off, every route but `/config` answers 404 `listen_disabled`;
 without Clerk they answer 503 `listen_unavailable`. A person who is not
 invited gets 403 `forbidden`. These refusals are logged, not audited.
 
+**Next song.** `GET /api/v1/listen/audio/next` lets the page load the next song
+before the current one ends. Past the sign-in and listener checks it always
+answers 200. `for_track_id` is the song playing now (`null` only when idle).
+`reason` is `null` exactly when there is a URL, and `track_id` is `null`
+whenever `url` is: a song with no file is never named. The answer holds no
+names and no later position of the queue. The reasons, in this order:
+
+- `idle`: nothing is playing (the same rules as `/listen/audio`), or the
+  playback could not be read (logged).
+- `storage_unconfigured`: the audio storage is not set up.
+- `not_yet`: Bao has paused, the duration is unknown, or more than 45 s of the
+  song are left. The queue is not read at all then.
+- `none`: no usable next song. The "up next" list (see
+  [Queue prefetch](#queue-prefetch)) is missing, was read for another song, is
+  older than 150 s or dated more than 30 s ahead, or its position 0 is missing,
+  not a Spotify ID, or the current song. With queue prefetch off, with Redis
+  down, or for the rest of a song once the poller stops reading the queue,
+  this is the answer. A `QUEUE_PREFETCH_RECHECK` over 150 s leaves gaps.
+- `not_found` or `unavailable`: the next song has no file, or the bucket did
+  not answer.
+
+The URL lives as long as one asked for at the start of the next song: it counts
+what is left of this song plus the length of the next. So the link of a song
+that Bao then removes from the queue keeps working until it expires. The
+endpoint makes no Spotify calls.
+
 **The page.** `/listen` signs people in with Clerk (an invitation link opens
 the sign-up form). Then it shows a Join button and a small player bar above
-the usual now-playing card and lyrics. Join starts one `<audio>` element and
-keeps it in step with the snapshot from the public SSE stream:
+the usual now-playing card and lyrics. Join starts an `<audio>` element (a
+second one waits for the next song, see Gapless song changes) and keeps it in
+step with the snapshot from the public SSE stream:
 
 - It plays when Bao plays and pauses when Bao pauses. When a song ends it
   waits for the next one.
 - It checks the drift every second. When the audio is more than 2 s off, it
   seeks to the estimated position plus 0.3 s, at most once every 3 s.
-- On a track change it stops the old file and asks for the new URL. If the
+- On a track change to a song it has not loaded ahead, it stops the old file
+  and asks for the new URL. If the
   answer names a different track (the snapshot moved first), it asks again
   after about 2 s, up to three times.
 - It asks for a fresh URL before playing again when the old one ends within
@@ -902,6 +937,42 @@ keeps it in step with the snapshot from the public SSE stream:
 - Audio keeps playing in a background tab.
 - Every 60 s the page checks `/api/v1/listen/me`. On a `forbidden` 403 it stops the audio
   and shows "Your access to listen along has ended".
+
+**Gapless song changes.** Without help, each song change costs about 1 to 3 s of
+silence: the page hears of it late, then has to load the file. So the page
+keeps a second `<audio>` element, unlocked by the Join click, and starts the
+next song on its own at the predicted end of the current one.
+
+- **Load ahead.** In the last 40 s of a song, a listener who has joined, while
+  Bao plays and the audio is healthy, asks `/listen/audio/next` and loads the
+  file into the second player. It asks again in the last 12 s, in case the
+  queue changed: another song replaces the file, "no next song" drops it. At
+  most five requests per song, at least 10 s apart. None with the browser's
+  data saver on, and nothing is loaded for a person who has not joined.
+- **Predicted start.** When the current song reaches its end (or its file ends
+  at most 0.4 s early), the second player starts. This needs a live stream, a
+  snapshot at most 8 s old that says playing, an answer about the next song at
+  most 15 s old, a file ready to play, and a current song that was in sync or
+  had ended. While the stream is down the page never predicts.
+- **Confirmed or wrong.** The first snapshot that names the new song confirms
+  it, and the old file is dropped. The first newer snapshot that contradicts it
+  stops it: back to the old song when Bao paused, seeked back or looped, or on to
+  the song he really plays. With no news either way it stops after 8 s at most,
+  and a later snapshot still settles it. So a listener can hear a wrong song for
+  up to 8 s, usually 1 to 4 s, when Bao pauses, seeks or edits the queue in the
+  last seconds, or a podcast, local file or repeated song comes next.
+- After a wrong start the page stops predicting until a loaded song is
+  confirmed by a snapshot.
+- **Fallback.** When the page may not predict but has the song loaded, it
+  switches to it as soon as the snapshot names it (also after a skip in the
+  last 40 s). With nothing loaded it changes songs as described above. When the
+  browser refuses to play the second player, the page stops loading ahead for
+  the visit and goes on with the first one.
+- The card, the lyrics and the media controls change with the snapshot, not
+  with the predicted start. Time played before the confirmation is not
+  reported to the history.
+- Stop, a pause from the system media controls, the end of access and leaving
+  the page silence both players and drop the loaded file.
 
 When there is no audio (no file, storage not set up, bucket down) or access
 fails, the now-playing card and lyrics still follow over the public SSE
@@ -1273,10 +1344,18 @@ against the API origin) and its content type fits the slot (svg, png or ico).
   full lyrics and translation of the track playing now, `no-store`; it is
   outside `v1Routes`, so MCP cannot call it.
 - The Spotify queue is private: it is read only to prefetch, kept in Redis
-  for five minutes and shown only in the admin overview. A track that was
+  for five minutes and shown in the admin overview and the `admin_overview`
+  MCP tool. There is one exception outside the admin: with listen along on, a
+  signed-in, allowed listener's page can learn the ID of the next song, and get
+  a playable link to it, up to 45 s before it plays
+  (`GET /api/v1/listen/audio/next`). The server cannot check who pressed Join,
+  so this holds for every allowed listener, joined or not, who calls the
+  endpoint. It is one song at a time, only while the current song plays, only
+  when the song has an audio file, and with no names or later positions. The
+  song may then not play at all (a skip or a queue edit). A track that was
   only prefetched is not found on the public `GET /api/v1/tracks/{id}`
-  (found once it has a play, or while it is the current track), so the queue
-  cannot be probed from outside.
+  (found once it has a play, or while it is the current track), so the public
+  cannot probe the queue.
 - Clerk's protection hosts (`*.protect.clerk.com`) are allowed in every
   Clerk CSP so Device Intelligence can run; without them Clerk Protect
   rejects sign-ups that its policy requires to be checked. The CSP still
@@ -1314,7 +1393,8 @@ against the API origin) and its content type fits the slot (svg, png or ico).
 - Listening now stores no IP address: only the country from Cloudflare, the
   device and browser family from the User-Agent, and the listener's email and
   state, in Redis for 90 s.
-- Audio URLs are presigned for the current track only, so listeners cannot
+- Audio URLs are presigned for the current track, and in its last 45 s for
+  the next one; both are picked by the server, so listeners cannot
   ask for other songs. Presigned URLs carry a credential: they are never
   logged, and lookup errors drop the URL. The S3 keys are read once
   (`unset`) and stay in the API. Give them read access to the audio prefix

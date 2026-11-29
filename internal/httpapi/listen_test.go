@@ -76,7 +76,7 @@ func TestListenConfig(t *testing.T) {
 }
 
 func TestListenDisabledAndUnavailable(t *testing.T) {
-	for _, path := range []string{"/api/v1/listen/me", "/api/v1/listen/audio"} {
+	for _, path := range []string{"/api/v1/listen/me", "/api/v1/listen/audio", "/api/v1/listen/audio/next"} {
 		rec, out := get(t, listenRouter(&ListenOptions{Enabled: false, Auth: allowAll, Me: me}, nil), path)
 		if rec.Code != 404 || !strings.Contains(string(out["error"]), `"listen_disabled"`) {
 			t.Errorf("disabled %s = %d %s", path, rec.Code, out)
@@ -164,7 +164,7 @@ func TestListenAudioRemaining(t *testing.T) {
 // The MCP server's in-process handler never serves listen along.
 func TestV1HandlerHasNoListenRoutes(t *testing.T) {
 	h := &Handler{log: slog.New(slog.DiscardHandler), opts: Options{Listen: &ListenOptions{Enabled: true, Auth: allowAll, Me: me}}}
-	for _, p := range []string{"/api/v1/listen/config", "/api/v1/listen/me", "/api/v1/listen/audio",
+	for _, p := range []string{"/api/v1/listen/config", "/api/v1/listen/me", "/api/v1/listen/audio", "/api/v1/listen/audio/next",
 		"/api/v1/listen/progress", "/api/v1/listen/history", "/api/v1/listen/presence", "/api/v1/listen/requests"} {
 		for _, m := range []string{http.MethodGet, http.MethodPost} {
 			rec := httptest.NewRecorder()

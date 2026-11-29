@@ -21,7 +21,8 @@ const (
 	// (when listen_state is empty) and then deleted; nothing writes it.
 	KeyPlaybackState = prefix + "playback:state"
 	// KeyUpNext holds the private "up next" list (domain.UpNext JSON) for the
-	// admin overview: the next tracks of the user's Spotify queue.
+	// admin overview and GET /listen/audio/next (first track only): the next
+	// tracks of the user's Spotify queue.
 	KeyUpNext = prefix + "playback:upnext"
 	// KeyNowPlaying caches the JSON body of GET /api/v1/now-playing.
 	KeyNowPlaying = prefix + "playback:now"

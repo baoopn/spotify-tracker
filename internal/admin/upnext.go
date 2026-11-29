@@ -4,19 +4,27 @@ import (
 	"context"
 	"encoding/json"
 
+	"github.com/redis/go-redis/v9"
+
 	"github.com/baoopn/spotify-tracker/internal/domain"
 	"github.com/baoopn/spotify-tracker/internal/platform/redisx"
 )
 
-// upNext returns the private "up next" list (the next tracks of the
-// Spotify queue, written by queue prefetch), or nil when there is none or
-// Redis fails: the overview never fails because of it.
+// upNext returns the "up next" list for the overview, which never fails
+// because of it.
 func (a *API) upNext(ctx context.Context) *domain.UpNext {
-	if a.Redis == nil {
+	return ReadUpNext(ctx, a.Redis)
+}
+
+// ReadUpNext returns the private "up next" list (the next tracks of the
+// Spotify queue, written by queue prefetch), or nil when there is none, rdb
+// is nil or Redis fails.
+func ReadUpNext(ctx context.Context, rdb *redis.Client) *domain.UpNext {
+	if rdb == nil {
 		return nil
 	}
 	return readUpNext(ctx, func(ctx context.Context) ([]byte, error) {
-		return a.Redis.Get(ctx, redisx.KeyUpNext).Bytes()
+		return rdb.Get(ctx, redisx.KeyUpNext).Bytes()
 	})
 }
 

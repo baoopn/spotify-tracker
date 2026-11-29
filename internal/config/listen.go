@@ -27,7 +27,8 @@ type Listen struct {
 	// uploaded files (0 = off; 1m..24h).
 	AudioSyncInterval time.Duration `env:"LISTEN_AUDIO_SYNC_INTERVAL" envDefault:"15m"`
 	// DeleteUnusedAccounts deletes the Clerk accounts that invite link claims
-	// created and nobody used; false only records them.
+	// created and nobody used; false only records them (the default in
+	// development).
 	DeleteUnusedAccounts bool `env:"LISTEN_DELETE_UNUSED_ACCOUNTS" envDefault:"true"`
 	S3
 }

@@ -169,3 +169,27 @@ func TestDeleteUnusedAccounts(t *testing.T) {
 		}
 	}
 }
+
+// In development deleting must be asked for; production keeps the default.
+func TestDeleteUnusedAccountsInDevelopment(t *testing.T) {
+	for _, c := range []struct {
+		env, value string
+		want       bool
+	}{{"development", "", false}, {"development", "true", true}, {"production", "", true}, {"production", "false", false}} {
+		t.Setenv("DATABASE_URL", "postgres://u:p@localhost/db")
+		t.Setenv("REDIS_URL", "redis://localhost:6379/0")
+		t.Setenv("SECRETS_KEY", strings.Repeat("ab", 32))
+		t.Setenv("INTERNAL_API_TOKEN", "0123456789abcdef")
+		t.Setenv("APP_ENV", c.env)
+		t.Setenv("LISTEN_DELETE_UNUSED_ACCOUNTS", c.value)
+		if c.value == "" {
+			if err := os.Unsetenv("LISTEN_DELETE_UNUSED_ACCOUNTS"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cfg, err := Load[API]()
+		if err != nil || cfg.Listen.DeleteUnusedAccounts != c.want {
+			t.Errorf("%s %q = %v %v", c.env, c.value, cfg.Listen.DeleteUnusedAccounts, err)
+		}
+	}
+}

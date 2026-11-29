@@ -8,7 +8,7 @@
 	import NowPlayingLyrics from './NowPlayingLyrics.svelte';
 	import AudioStatusBadge from '../AudioStatusBadge.svelte';
 	import { createQuery } from '@tanstack/svelte-query';
-	import { statusIds } from '#lib/audioStatus.js';
+	import { audioShown, statusIds } from '#lib/audioStatus.js';
 	import { audioStatusQuery } from '#lib/listenAudio.js';
 	import { secondClock } from '#lib/clock.svelte.js';
 	import { artistNames, duration, releaseYear } from '#lib/format.js';
@@ -98,7 +98,7 @@
 							· {releaseYear(track.album.release_date)}{/if}
 					</p>
 				{/if}
-				{#if audio.data?.listen_enabled}
+				{#if audio.data && audioShown(audio.data)}
 					<div class="mt-2">
 						<AudioStatusBadge status={audio.data.data[track.id]} enabled />
 					</div>

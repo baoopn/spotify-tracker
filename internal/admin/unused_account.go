@@ -14,6 +14,7 @@ import (
 	"github.com/clerk/clerk-sdk-go/v2/session"
 	"github.com/clerk/clerk-sdk-go/v2/user"
 
+	"github.com/baoopn/spotify-tracker/internal/listen"
 	"github.com/baoopn/spotify-tracker/internal/store"
 )
 
@@ -22,6 +23,8 @@ const (
 	// recorded it.
 	unusedCreatedExact = time.Second
 	unusedCreatedClose = 5 * time.Minute
+	// Clerk may touch a new user while it finishes creating it.
+	unusedUpdatedClose = time.Minute
 )
 
 // unusedReads are the Clerk reads behind InspectUnused: response bodies, so a
@@ -66,51 +69,56 @@ func clerkUnusedReads() unusedReads {
 
 // InspectUnused re-reads an account that a link claim created and reports why
 // it must stay, "" only when it is exactly as our create call left it: never
-// signed in, no session, no metadata or role, no admin, only our email and no
-// other way to identify it, not banned or locked, no organization. A field
-// that cannot be read keeps it.
+// signed in or active, no session, no metadata or role, no admin, only our
+// email and no other way to identify it, not banned or locked, no
+// organization, not changed since. A field that cannot be read keeps it. The
+// user is read last, right before a deletion.
 func (d *LinkDirectory) InspectUnused(ctx context.Context, a store.LinkAccount) (keep string, gone bool, err error) {
-	raw, err := d.unused.user(ctx, a.ClerkUserID)
+	// Clerk answers an error for an instance without organizations, but no
+	// published code says which: any refusal keeps the account.
+	raw, err := d.unused.orgs(ctx, a.ClerkUserID)
+	switch st := clerkStatus(err); {
+	case st >= 400 && st < 500 && st != http.StatusTooManyRequests && st != http.StatusUnauthorized:
+		// 404 is also the answer for a user that is gone: the user read decides.
+		keep = "organizations"
+	case err != nil:
+		return "", false, fmt.Errorf("read organizations: %w", cleanErr(err))
+	case !emptyList(raw):
+		keep = "organizations"
+	}
+	raw, err = d.unused.sessions(ctx, a.ClerkUserID)
+	switch {
+	case clerkStatus(err) == http.StatusNotFound:
+		keep = "sessions"
+	case err != nil:
+		return "", false, fmt.Errorf("read sessions: %w", cleanErr(err))
+	case !emptyList(raw):
+		keep = "sessions"
+	}
+	raw, err = d.unused.user(ctx, a.ClerkUserID)
 	if clerkStatus(err) == http.StatusNotFound {
 		return "", true, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("read account: %w", stripURL(err))
+		return "", false, fmt.Errorf("read account: %w", cleanErr(err))
 	}
-	if keep = d.userInUse(raw, a); keep != "" {
-		return keep, false, nil
+	if inUse := d.userInUse(raw, a); inUse != "" {
+		return inUse, false, nil
 	}
-	raw, err = d.unused.sessions(ctx, a.ClerkUserID)
-	if err != nil {
-		return "", false, fmt.Errorf("read sessions: %w", stripURL(err))
-	}
-	if !emptyList(raw) {
-		return "sessions", false, nil
-	}
-	raw, err = d.unused.orgs(ctx, a.ClerkUserID)
-	switch clerkStatus(err) {
-	case http.StatusForbidden, http.StatusNotFound, http.StatusUnprocessableEntity:
-		return "", false, nil // organizations are off for this Clerk instance
-	}
-	if err != nil {
-		return "", false, fmt.Errorf("read organizations: %w", stripURL(err))
-	}
-	if !emptyList(raw) {
-		return "organizations", false, nil
-	}
-	return "", false, nil
+	return keep, false, nil
 }
 
-// DeleteUnused deletes an account; gone reports that Clerk had it no longer.
-func (d *LinkDirectory) DeleteUnused(ctx context.Context, clerkUserID string) (gone bool, err error) {
-	err = d.unused.remove(ctx, clerkUserID)
-	if clerkStatus(err) == http.StatusNotFound {
-		return true, nil
+// DeleteUnused deletes an account (also when Clerk had it no longer).
+// listen.ErrDeleteRefused when Clerk's answer says it was not deleted.
+func (d *LinkDirectory) DeleteUnused(ctx context.Context, clerkUserID string) error {
+	err := d.unused.remove(ctx, clerkUserID)
+	switch st := clerkStatus(err); {
+	case err == nil, st == http.StatusNotFound:
+		return nil
+	case st >= 400 && st < 500 && st != http.StatusRequestTimeout:
+		return fmt.Errorf("%w: %w", listen.ErrDeleteRefused, cleanErr(err))
 	}
-	if err != nil {
-		return false, fmt.Errorf("delete account: %w", stripURL(err))
-	}
-	return false, nil
+	return fmt.Errorf("delete account: %w", cleanErr(err))
 }
 
 // emptyList reports whether a Clerk list reply says, in both its fields, that
@@ -140,8 +148,8 @@ func (d *LinkDirectory) userInUse(raw json.RawMessage, a store.LinkAccount) stri
 		values []string
 		fields []string
 	}{
-		{[]string{"null"}, []string{"last_sign_in_at", "username", "external_id"}},
-		{[]string{"false"}, []string{"banned", "locked", "password_enabled", "two_factor_enabled", "totp_enabled", "backup_code_enabled"}},
+		{[]string{"null"}, []string{"last_sign_in_at", "last_active_at", "legal_accepted_at", "username", "external_id"}},
+		{[]string{"false"}, []string{"banned", "locked", "has_image", "password_enabled", "two_factor_enabled", "totp_enabled", "backup_code_enabled"}},
 		{[]string{"null", "{}"}, []string{"public_metadata", "private_metadata", "unsafe_metadata"}},
 		{[]string{"[]"}, []string{"phone_numbers", "web3_wallets", "passkeys", "external_accounts", "saml_accounts", "enterprise_accounts"}},
 		{[]string{"null", `""`}, []string{"first_name", "last_name"}},
@@ -155,18 +163,27 @@ func (d *LinkDirectory) userInUse(raw json.RawMessage, a store.LinkAccount) stri
 	if !onlyEmail(m["email_addresses"], a.Email) {
 		return "email_addresses"
 	}
-	var createdMS int64
-	if json.Unmarshal(m["created_at"], &createdMS) != nil || createdMS <= 0 {
+	created, ok := rawTime(m["created_at"])
+	if !ok || created.Sub(a.AccountCreatedAt).Abs() > unusedCreatedExact || created.Sub(a.CreatedAt).Abs() > unusedCreatedClose {
 		return "created_at"
 	}
-	created := time.UnixMilli(createdMS)
-	if created.Sub(a.AccountCreatedAt).Abs() > unusedCreatedExact || created.Sub(a.CreatedAt).Abs() > unusedCreatedClose {
-		return "created_at"
+	// Any later change to the user moves this, also ones not listed above.
+	if updated, ok := rawTime(m["updated_at"]); !ok || updated.Sub(created).Abs() > unusedUpdatedClose {
+		return "updated_at"
 	}
 	if d.auth.isAdmin(User{ID: id, Email: a.Email, Role: metadataRole(m["public_metadata"])}) {
 		return "admin"
 	}
 	return ""
+}
+
+// rawTime reads a Clerk time (milliseconds).
+func rawTime(raw json.RawMessage) (time.Time, bool) {
+	var ms int64
+	if json.Unmarshal(raw, &ms) != nil || ms <= 0 {
+		return time.Time{}, false
+	}
+	return time.UnixMilli(ms), true
 }
 
 // rawIs reports whether raw is one of the JSON values (a missing field is

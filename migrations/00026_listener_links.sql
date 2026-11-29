@@ -26,6 +26,9 @@ ALTER TABLE listeners ADD COLUMN via_link boolean NOT NULL DEFAULT false;
 ALTER TABLE listeners ADD COLUMN invited_email text;
 ALTER TABLE listeners ADD COLUMN invited_user_id text;
 UPDATE listeners SET invited_email = email, invited_user_id = clerk_user_id;
+-- Every email an admin ever invited (invited_email above can be overwritten).
+CREATE TABLE listener_invited_emails (email text PRIMARY KEY);
+INSERT INTO listener_invited_emails SELECT DISTINCT email FROM listeners;
 -- Clerk accounts our own create call made for a claim: the only ones that may ever be deleted as
 -- unused. No foreign keys: a record outlives its link and listener rows.
 CREATE TABLE listener_link_accounts (
@@ -35,6 +38,9 @@ CREATE TABLE listener_link_accounts (
     account_created_at timestamptz NOT NULL,
     created_at         timestamptz NOT NULL DEFAULT now(),
     candidate_since    timestamptz,
+    last_attempt_at    timestamptz,
+    -- Committed before the delete call: until it is resolved the account may or may not be gone.
+    delete_started_at  timestamptz,
     deleted_at         timestamptz,
     kept_reason        text,
     CHECK (deleted_at IS NULL OR kept_reason IS NULL)
@@ -45,8 +51,19 @@ CREATE INDEX listener_link_accounts_email_idx ON listener_link_accounts (email);
 -- +goose Down
 -- +goose StatementBegin
 DROP TABLE listener_link_accounts;
--- Without links nothing would limit a pending row whose email came from one.
-DELETE FROM listeners WHERE status = 'invited' AND invited_email IS DISTINCT FROM email;
+DROP TABLE listener_invited_emails;
+-- Without links nothing would limit a pending row whose email came from one: rows only links made
+-- go, and the others get the email the admin invited back.
+DELETE FROM listeners WHERE status = 'invited' AND via_link AND invited_email IS NULL;
+-- Unless someone else has that email by now: then this row ends instead.
+UPDATE listeners r SET status = 'revoked', revoked_at = now()
+WHERE r.status = 'invited' AND r.via_link AND r.invited_email <> r.email AND EXISTS (
+    SELECT 1 FROM listeners l WHERE l.id <> r.id AND l.status <> 'revoked' AND (l.email = r.invited_email OR
+        (l.id < r.id AND l.status = 'invited' AND l.via_link AND l.invited_email = r.invited_email)));
+UPDATE listeners r SET email = invited_email, clerk_invitation_id = NULL, clerk_user_id = (
+    SELECT r.invited_user_id WHERE NOT EXISTS (SELECT 1 FROM listeners l
+        WHERE l.id <> r.id AND l.status <> 'revoked' AND l.clerk_user_id = r.invited_user_id))
+WHERE r.status = 'invited' AND r.via_link AND r.invited_email <> r.email;
 ALTER TABLE listeners DROP COLUMN invited_user_id;
 ALTER TABLE listeners DROP COLUMN invited_email;
 ALTER TABLE listeners DROP COLUMN via_link;

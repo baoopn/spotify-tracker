@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
@@ -11,6 +12,7 @@ import (
 
 	"github.com/clerk/clerk-sdk-go/v2"
 
+	"github.com/baoopn/spotify-tracker/internal/listen"
 	"github.com/baoopn/spotify-tracker/internal/store"
 )
 
@@ -20,7 +22,7 @@ const unusedCreatedMS = 1700000000000
 func untouched() map[string]any {
 	none := []any{}
 	return map[string]any{
-		"id": "user_a", "last_sign_in_at": nil, "username": nil, "external_id": nil,
+		"id": "user_a", "last_sign_in_at": nil, "last_active_at": nil, "legal_accepted_at": nil, "has_image": false, "updated_at": unusedCreatedMS + 500, "username": nil, "external_id": nil,
 		"banned": false, "locked": false, "password_enabled": false, "two_factor_enabled": false, "totp_enabled": false, "backup_code_enabled": false,
 		"public_metadata": map[string]any{}, "private_metadata": nil, "unsafe_metadata": map[string]any{},
 		"phone_numbers": none, "web3_wallets": none, "passkeys": none, "external_accounts": none, "saml_accounts": none, "enterprise_accounts": none,
@@ -74,6 +76,8 @@ func TestInspectUnusedDeletesOnlyUntouched(t *testing.T) {
 		{"email_addresses", none}, {"email_addresses", []any{email("other@example.com", none)}},
 		{"email_addresses", []any{email("ann@example.com", none), email("b@example.com", none)}},
 		{"email_addresses", []any{email("ann@example.com", []any{obj})}}, {"email_addresses", []any{email("ann@example.com", nil)}},
+		{"last_active_at", 1700000001000}, {"legal_accepted_at", 1700000000000}, {"has_image", true},
+		{"updated_at", unusedCreatedMS + 61_000}, {"updated_at", nil}, {"updated_at", 0},
 		{"created_at", unusedCreatedMS + 2000}, {"created_at", "soon"}, {"created_at", 0},
 	} {
 		u := untouched()
@@ -127,11 +131,11 @@ func TestInspectUnusedSessionsAndOrgs(t *testing.T) {
 		return func(context.Context, string) (json.RawMessage, error) { return nil, err }
 	}
 	status := func(s int) error { return &clerk.APIErrorResponse{HTTPStatusCode: s} }
-	// Organizations are off for the instance: not readable, not a reason.
-	for _, s := range []int{403, 404, 422} {
+	// Whatever Clerk refuses to say about organizations keeps the account.
+	for _, s := range []int{400, 402, 403, 404, 409, 422} {
 		d := newInspector(t, untouched(), noList, noList)
 		d.unused.orgs = fail(status(s))
-		if keep, gone, err := d.InspectUnused(ctx, unusedRecord()); keep != "" || gone || err != nil {
+		if keep, gone, err := d.InspectUnused(ctx, unusedRecord()); keep != "organizations" || gone || err != nil {
 			t.Errorf("orgs %d: %q %v %v", s, keep, gone, err)
 		}
 	}
@@ -149,13 +153,14 @@ func TestInspectUnusedSessionsAndOrgs(t *testing.T) {
 			}
 		}
 	}
-	// Only the user being gone counts as done; 404 for its sessions does not.
+	// Only the user being gone counts as done; 404 for its sessions keeps it.
 	d = newInspector(t, untouched(), noList, noList)
 	d.unused.sessions = fail(status(404))
-	if _, gone, err := d.InspectUnused(ctx, unusedRecord()); gone || err == nil {
-		t.Errorf("sessions 404: %v %v", gone, err)
+	if keep, gone, err := d.InspectUnused(ctx, unusedRecord()); keep != "sessions" || gone || err != nil {
+		t.Errorf("sessions 404: %q %v %v", keep, gone, err)
 	}
-	d.unused.user = fail(status(404))
+	// Also when the other reads refuse (a deleted user, resolved later).
+	d.unused.user, d.unused.orgs = fail(status(404)), fail(status(403))
 	if keep, gone, err := d.InspectUnused(ctx, unusedRecord()); !gone || keep != "" || err != nil {
 		t.Errorf("gone: %q %v %v", keep, gone, err)
 	}
@@ -164,19 +169,63 @@ func TestInspectUnusedSessionsAndOrgs(t *testing.T) {
 func TestDeleteUnused(t *testing.T) {
 	d := newInspector(t, untouched(), noList, noList)
 	for _, c := range []struct {
-		err  error
-		gone bool
-		fail bool
-	}{{nil, false, false}, {&clerk.APIErrorResponse{HTTPStatusCode: 404}, true, false}, {&clerk.APIErrorResponse{HTTPStatusCode: 500}, false, true}} {
+		status  int
+		ok      bool
+		refused bool
+	}{{0, true, false}, {404, true, false}, {400, false, true}, {401, false, true}, {403, false, true}, {422, false, true}, {429, false, true},
+		{408, false, false}, {500, false, false}, {502, false, false}, {504, false, false}} {
 		d.unused.remove = func(_ context.Context, id string) error {
 			if id != "user_a" {
 				t.Errorf("id = %s", id)
 			}
-			return c.err
+			if c.status == 0 {
+				return nil
+			}
+			return &clerk.APIErrorResponse{HTTPStatusCode: c.status}
 		}
-		if gone, err := d.DeleteUnused(context.Background(), "user_a"); gone != c.gone || (err != nil) != c.fail {
-			t.Errorf("%v: %v %v", c.err, gone, err)
+		if err := d.DeleteUnused(context.Background(), "user_a"); (err == nil) != c.ok || errors.Is(err, listen.ErrDeleteRefused) != c.refused {
+			t.Errorf("%d: %v", c.status, err)
 		}
+	}
+	// A timeout says nothing about the account.
+	d.unused.remove = func(context.Context, string) error { return context.DeadlineExceeded }
+	if err := d.DeleteUnused(context.Background(), "user_a"); err == nil || errors.Is(err, listen.ErrDeleteRefused) {
+		t.Errorf("timeout: %v", err)
+	}
+}
+
+// Raw bodies (a proxy's error page) are never logged; Clerk's own errors and
+// timeouts stay.
+func TestCleanErr(t *testing.T) {
+	clerkServer(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte("<html>ann@example.com secret</html>"))
+	})
+	a, _ := newTestAuth(t, nil)
+	d := NewLinkDirectory(a)
+	ctx := context.Background()
+	_, lookupErr := d.Lookup(ctx, "ann@example.com")
+	_, createErr := d.Create(ctx, "ann@example.com")
+	_, _, inspectErr := d.InspectUnused(ctx, unusedRecord())
+	_, _, _, findErr := sdkListenerClerk{}.FindUser(ctx, "ann@example.com")
+	_, _, inviteErr := sdkListenerClerk{}.Invite(ctx, "ann@example.com", "", false)
+	_, _, roleErr := sdkListenerClerk{}.UserRole(ctx, "user_a")
+	_, authErr := a.lookup(ctx, "user_a", "")
+	for name, err := range map[string]error{"lookup": lookupErr, "create": createErr, "inspect": inspectErr, "delete": d.DeleteUnused(ctx, "user_a"),
+		"find": findErr, "invite": inviteErr, "role": roleErr, "set role": sdkListenerClerk{}.SetRole(ctx, "user_a", nil),
+		"revoke": sdkListenerClerk{}.RevokeInvitation(ctx, "inv_1"), "auth": authErr} {
+		if err == nil || strings.Contains(err.Error(), "secret") || !errors.Is(err, errClerkReply) {
+			t.Errorf("%s = %v", name, err)
+		}
+	}
+	apiErr := &clerk.APIErrorResponse{HTTPStatusCode: 422}
+	for _, err := range []error{apiErr, context.Canceled, context.DeadlineExceeded, &net.OpError{Op: "dial", Err: errors.New("refused")}} {
+		if got := cleanErr(err); !errors.Is(got, err) {
+			t.Errorf("%v became %v", err, got)
+		}
+	}
+	if cleanErr(nil) != nil {
+		t.Error("nil")
 	}
 }
 
@@ -197,10 +246,11 @@ func TestClerkUnusedReads(t *testing.T) {
 	if keep, gone, err := d.InspectUnused(context.Background(), unusedRecord()); keep != "" || gone || err != nil {
 		t.Errorf("inspect = %q %v %v", keep, gone, err)
 	}
-	if gone, err := d.DeleteUnused(context.Background(), "user_a"); gone || err != nil {
-		t.Errorf("delete = %v %v", gone, err)
+	if err := d.DeleteUnused(context.Background(), "user_a"); err != nil {
+		t.Errorf("delete = %v", err)
 	}
-	want := "GET /users/user_a?,GET /sessions?user_a,GET /users/user_a/organization_memberships?,DELETE /users/user_a?"
+	// The user is read last, right before the deletion.
+	want := "GET /users/user_a/organization_memberships?,GET /sessions?user_a,GET /users/user_a?,DELETE /users/user_a?"
 	if got := strings.Join(asked, ","); got != want {
 		t.Errorf("asked %s", got)
 	}

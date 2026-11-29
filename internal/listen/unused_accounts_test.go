@@ -3,7 +3,6 @@ package listen
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -16,14 +15,19 @@ import (
 )
 
 type fakeAccountStore struct {
-	ripe      []string
-	gone      map[string]bool // no candidate any more when decided
-	verdicts  map[string]store.LinkAccountVerdict
-	markErr   error
-	listErr   error
-	commitErr error
-	marks     int
-	audits    []string
+	ripe       []string
+	gone       map[string]bool // no candidate any more when decided
+	verdicts   map[string]store.LinkAccountVerdict
+	markErr    error
+	listErr    error
+	commitErr  error
+	marks      int
+	intents    map[string]bool
+	intentErr  error
+	resolveErr error
+	touched    []string
+	calls      []string
+	ctxs       []context.Context
 }
 
 func (f *fakeAccountStore) MarkLinkAccounts(context.Context) error {
@@ -38,27 +42,58 @@ func (f *fakeAccountStore) RipeLinkAccounts(_ context.Context, wait time.Duratio
 	return f.ripe, f.listErr
 }
 
+// DecideLinkAccount keeps the store's rules: an intent stays unless the
+// verdict is stored.
 func (f *fakeAccountStore) DecideLinkAccount(ctx context.Context, id string, wait time.Duration,
-	decide func(ctx context.Context, a store.LinkAccount) (store.LinkAccountVerdict, error)) error {
+	decide func(a store.LinkAccount, intent store.DeleteIntent) (store.LinkAccountVerdict, error)) error {
 	if _, ok := ctx.Deadline(); !ok || wait != time.Hour {
 		return errors.New("no deadline, or a short wait")
 	}
+	f.ctxs = append(f.ctxs, ctx)
 	if f.gone[id] {
 		return nil
 	}
-	v, err := decide(ctx, store.LinkAccount{ClerkUserID: id, Email: id + "@example.com"})
+	v, err := decide(store.LinkAccount{ClerkUserID: id, Email: id + "@example.com"}, func(context.Context) error {
+		if f.intentErr != nil {
+			return f.intentErr
+		}
+		f.calls = append(f.calls, "intent "+id)
+		f.intents[id] = true
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if f.commitErr == nil {
-		f.verdicts[id] = v
+	if f.commitErr != nil {
+		return f.commitErr
 	}
-	return f.commitErr
+	f.verdicts[id] = v
+	delete(f.intents, id)
+	return nil
 }
 
-func (f *fakeAccountStore) Audit(_ context.Context, actor, action string, detail any, _ string) error {
-	raw, _ := json.Marshal(detail)
-	f.audits = append(f.audits, actor+" "+action+" "+string(raw))
+func (f *fakeAccountStore) TouchLinkAccount(_ context.Context, id string) error {
+	f.touched = append(f.touched, id)
+	return nil
+}
+
+func (f *fakeAccountStore) UnresolvedLinkDeletes(context.Context, time.Duration, int) ([]string, error) {
+	var ids []string
+	for id := range f.intents {
+		ids = append(ids, id)
+	}
+	return ids, f.resolveErr
+}
+
+func (f *fakeAccountStore) ResolveLinkDelete(_ context.Context, id string,
+	inspect func(a store.LinkAccount) (store.LinkAccountVerdict, error)) error {
+	f.calls = append(f.calls, "resolve "+id)
+	v, err := inspect(store.LinkAccount{ClerkUserID: id})
+	if err != nil {
+		return err
+	}
+	f.verdicts[id] = v
+	delete(f.intents, id)
 	return nil
 }
 
@@ -67,7 +102,7 @@ type fakeAccounts struct {
 	missing    map[string]bool
 	inspectErr error
 	deleteErr  error
-	deleteGone bool
+	onDelete   func(ctx context.Context)
 	inspected  []string
 	deleted    []string
 }
@@ -77,9 +112,12 @@ func (f *fakeAccounts) InspectUnused(_ context.Context, a store.LinkAccount) (st
 	return f.keep[a.ClerkUserID], f.missing[a.ClerkUserID], f.inspectErr
 }
 
-func (f *fakeAccounts) DeleteUnused(_ context.Context, id string) (bool, error) {
+func (f *fakeAccounts) DeleteUnused(ctx context.Context, id string) error {
 	f.deleted = append(f.deleted, id)
-	return f.deleteGone, f.deleteErr
+	if f.onDelete != nil {
+		f.onDelete(ctx)
+	}
+	return f.deleteErr
 }
 
 type sweepHarness struct {
@@ -112,9 +150,10 @@ func (k *sweepKV) del(context.Context, ...string) error {
 }
 
 func newSweep(ids ...string) *sweepHarness {
-	h := &sweepHarness{db: &fakeAccountStore{ripe: ids, verdicts: map[string]store.LinkAccountVerdict{}, gone: map[string]bool{}},
+	h := &sweepHarness{db: &fakeAccountStore{ripe: ids, verdicts: map[string]store.LinkAccountVerdict{}, gone: map[string]bool{},
+		intents: map[string]bool{}},
 		cl: &fakeAccounts{}, kv: &sweepKV{}, logs: &bytes.Buffer{}}
-	h.s = &AccountSweeper{db: h.db, clerk: h.cl, kv: h.kv, on: true, log: slog.New(slog.NewTextHandler(h.logs, nil))}
+	h.s = &AccountSweeper{db: h.db, clerk: h.cl, kv: h.kv, on: true, settle: time.Millisecond, log: slog.New(slog.NewTextHandler(h.logs, nil))}
 	return h
 }
 
@@ -131,8 +170,8 @@ func TestSweepDeletesKeepsAndSkips(t *testing.T) {
 	if fmt.Sprint(h.db.verdicts) != fmt.Sprint(want) {
 		t.Errorf("verdicts = %v", h.db.verdicts)
 	}
-	if len(h.db.audits) != 1 || h.db.audits[0] != `system listener.unused_account_deleted {"clerk_user_id":"a","email":"a@example.com"}` {
-		t.Errorf("audits = %v", h.db.audits)
+	if strings.Join(h.db.calls, ",") != "intent a" {
+		t.Errorf("calls = %v (only a is deleted)", h.db.calls)
 	}
 	if h.kv.taken || h.kv.ttl <= unusedRunTimeout {
 		t.Errorf("lock kept, or shorter than a run: %s", h.kv.ttl)
@@ -160,11 +199,12 @@ func TestSweepFailsClosed(t *testing.T) {
 		"redis down":    func(h *sweepHarness) { h.kv.err = errors.New("down") },
 		"mark fails":    func(h *sweepHarness) { h.db.markErr = errors.New("db") },
 		"list fails":    func(h *sweepHarness) { h.db.listErr = errors.New("db") },
+		"resolve fails": func(h *sweepHarness) { h.db.resolveErr = errors.New("db") },
 	} {
 		h := newSweep("a")
 		mut(h)
 		h.s.Run(context.Background())
-		if len(h.cl.inspected)+len(h.cl.deleted)+len(h.db.audits) != 0 {
+		if len(h.cl.inspected)+len(h.cl.deleted) != 0 {
 			t.Errorf("%s: inspected %v deleted %v", name, h.cl.inspected, h.cl.deleted)
 		}
 	}
@@ -178,32 +218,101 @@ func TestSweepFailsClosed(t *testing.T) {
 	none.Run(context.Background()) // listen along or Clerk is off
 }
 
-// Errors leave the account for the next run, and an outage stops the run.
+// Errors leave the account for later, and an outage stops the run.
 func TestSweepErrors(t *testing.T) {
 	h := newSweep("a", "b", "c", "d", "e")
 	h.cl.inspectErr = errors.New("clerk: 500")
 	h.s.Run(context.Background())
-	if len(h.cl.inspected) != unusedMaxErrors || len(h.cl.deleted) != 0 || len(h.db.verdicts) != 0 || len(h.db.audits) != 0 {
-		t.Errorf("read errors: %+v %v", h.cl, h.db.verdicts)
+	if len(h.cl.inspected) != unusedMaxErrors || len(h.cl.deleted) != 0 || len(h.db.verdicts) != 0 || strings.Join(h.db.touched, ",") != "a,b,c" {
+		t.Errorf("read errors: %+v %v %v", h.cl, h.db.verdicts, h.db.touched)
 	}
+	// The intent could not be stored: nothing is deleted.
 	h = newSweep("a")
-	h.cl.deleteErr = errors.New("clerk: 500")
+	h.db.intentErr = errors.New("db")
 	h.s.Run(context.Background())
-	if len(h.db.verdicts) != 0 || len(h.db.audits) != 0 {
-		t.Errorf("delete error: %v %v", h.db.verdicts, h.db.audits)
+	if len(h.cl.deleted) != 0 || len(h.db.verdicts) != 0 {
+		t.Errorf("intent error: %v %v", h.cl.deleted, h.db.verdicts)
 	}
-	// Already gone: done, and not our deletion.
+	// Clerk says no: the intent is over, and the account stays a candidate.
+	h = newSweep("a", "b")
+	h.cl.deleteErr = fmt.Errorf("%w: 403", ErrDeleteRefused)
+	h.s.Run(context.Background())
+	if len(h.db.intents) != 0 || h.db.verdicts["a"] != (store.LinkAccountVerdict{}) || len(h.cl.deleted) != 2 || len(h.db.touched) != 2 {
+		t.Errorf("refused: %+v %v", h.db, h.cl.deleted)
+	}
+}
+
+// A delete whose outcome is unknown is read again soon, and first of all in
+// the next run.
+func TestSweepAmbiguousDelete(t *testing.T) {
+	h := newSweep("a")
+	h.cl.deleteErr = context.DeadlineExceeded
+	h.cl.onDelete = func(context.Context) { h.cl.missing = map[string]bool{"a": true} } // it did happen
+	h.s.Run(context.Background())
+	if !h.db.verdicts["a"].Gone || len(h.db.intents) != 0 || strings.Join(h.db.calls, ",") != "intent a,resolve a" {
+		t.Errorf("deleted: %v %v", h.db.verdicts, h.db.calls)
+	}
+	// It did not, and someone uses it by now.
 	h = newSweep("a")
-	h.cl.deleteGone = true
+	h.cl.deleteErr = errors.New("clerk: 502")
+	h.cl.onDelete = func(context.Context) { h.cl.keep = map[string]string{"a": "last_sign_in_at"} }
 	h.s.Run(context.Background())
-	if !h.db.verdicts["a"].Gone || len(h.db.audits) != 0 {
-		t.Errorf("gone: %v %v", h.db.verdicts, h.db.audits)
+	if h.db.verdicts["a"].Kept != "last_sign_in_at" {
+		t.Errorf("in use: %v", h.db.verdicts)
 	}
-	// Deleted but not stored: still audited.
+	// Committing the outcome failed: the same.
 	h = newSweep("a")
 	h.db.commitErr = errors.New("commit")
+	h.cl.onDelete = func(context.Context) { h.cl.missing = map[string]bool{"a": true} }
 	h.s.Run(context.Background())
-	if len(h.db.audits) != 1 {
-		t.Errorf("commit error: %v", h.db.audits)
+	if !h.db.verdicts["a"].Gone {
+		t.Errorf("commit error: %v", h.db.verdicts)
+	}
+	// Left by a run before: resolved before anything is deleted.
+	h = newSweep("b")
+	h.db.intents["a"] = true
+	h.cl.missing = map[string]bool{"a": true}
+	h.s.Run(context.Background())
+	if got := strings.Join(h.db.calls, ","); got != "resolve a,intent b" {
+		t.Errorf("order = %s", got)
+	}
+	// Clerk is out: nothing else is tried.
+	h = newSweep("b")
+	for _, id := range []string{"x", "y", "z", "w"} {
+		h.db.intents[id] = true
+	}
+	h.cl.inspectErr = errors.New("clerk: 500")
+	h.s.Run(context.Background())
+	if len(h.cl.deleted) != 0 || h.db.marks != 0 || len(h.db.intents) != 4 {
+		t.Errorf("outage: %v, marks %d", h.cl.deleted, h.db.marks)
+	}
+}
+
+// A shutdown in the middle of a deletion neither cancels it nor loses its
+// outcome, and no new one starts.
+func TestSweepShutdown(t *testing.T) {
+	h := newSweep("a", "b")
+	ctx, cancel := context.WithCancel(context.Background())
+	h.cl.onDelete = func(dctx context.Context) {
+		cancel()
+		if dl, ok := dctx.Deadline(); dctx.Err() != nil || !ok || time.Until(dl) > unusedDeleteTimeout {
+			t.Errorf("the delete call was cancelled or has no deadline: %v", dctx.Err())
+		}
+		if h.db.ctxs[0].Err() != nil {
+			t.Error("storing the outcome was cancelled")
+		}
+	}
+	h.s.Run(ctx)
+	if !h.db.verdicts["a"].Gone || strings.Join(h.cl.deleted, ",") != "a" {
+		t.Errorf("verdicts %v, deleted %v", h.db.verdicts, h.cl.deleted)
+	}
+	// Before it: nothing starts.
+	h = newSweep("a")
+	h.s.Run(ctx)
+	if len(h.cl.deleted) != 0 {
+		t.Errorf("deleted after the shutdown: %v", h.cl.deleted)
+	}
+	if unusedReadTimeout+unusedDeleteTimeout > 5*time.Second {
+		t.Error("one account may hold the lock for more than 5 s")
 	}
 }

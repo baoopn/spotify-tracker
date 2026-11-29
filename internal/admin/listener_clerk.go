@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -48,7 +49,7 @@ func (sdkListenerClerk) Invite(ctx context.Context, email, redirectURL string, n
 	}
 	inv, err := invitation.Create(ctx, params)
 	if err != nil {
-		return "", "", err
+		return "", "", cleanErr(err)
 	}
 	return inv.ID, inv.URL, nil
 }
@@ -59,13 +60,13 @@ func (sdkListenerClerk) RevokeInvitation(ctx context.Context, id string) error {
 	case http.StatusNotFound, http.StatusBadRequest, http.StatusUnprocessableEntity:
 		return nil // already accepted, revoked or gone
 	}
-	return err
+	return cleanErr(err)
 }
 
 func (sdkListenerClerk) FindUser(ctx context.Context, email string) (string, string, bool, error) {
 	list, err := user.List(ctx, usersWithEmail(email))
 	if err != nil {
-		return "", "", false, stripURL(err)
+		return "", "", false, cleanErr(err)
 	}
 	for _, u := range list.Users {
 		if ownsEmail(u, email) {
@@ -96,14 +97,26 @@ func ownsEmail(u *clerk.User, email string) bool {
 	return false
 }
 
-// stripURL drops the request URL (it has the email in its query) from a
-// network error, so it can be logged.
-func stripURL(err error) error {
+// errClerkReply stands for a reply that is not Clerk's JSON, e.g. a proxy's
+// error page: the SDK puts the raw body in the error.
+var errClerkReply = errors.New("clerk: unexpected reply")
+
+// cleanErr makes an error of the Clerk SDK safe to log: Clerk's own errors,
+// timeouts and network errors (without the request URL, which may hold an
+// email) stay, anything else may be a raw body and is replaced.
+func cleanErr(err error) error {
+	var apiErr *clerk.APIErrorResponse
 	var uerr *url.Error
-	if errors.As(err, &uerr) {
+	var nerr net.Error
+	switch {
+	case err == nil, errors.As(err, &apiErr), errors.Is(err, context.Canceled) && !errors.As(err, &uerr):
+		return err
+	case errors.As(err, &uerr):
 		return uerr.Err
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &nerr):
+		return err
 	}
-	return err
+	return errClerkReply
 }
 
 func (sdkListenerClerk) UserRole(ctx context.Context, userID string) (string, bool, error) {
@@ -112,7 +125,7 @@ func (sdkListenerClerk) UserRole(ctx context.Context, userID string) (string, bo
 		return "", false, nil
 	}
 	if err != nil {
-		return "", false, err
+		return "", false, cleanErr(err)
 	}
 	return metadataRole(u.PublicMetadata), true, nil
 }
@@ -124,7 +137,7 @@ func (sdkListenerClerk) SetRole(ctx context.Context, userID string, role *string
 	}
 	meta := json.RawMessage(raw)
 	_, err = user.UpdateMetadata(ctx, userID, &user.UpdateMetadataParams{PublicMetadata: &meta})
-	return err
+	return cleanErr(err)
 }
 
 // clerkRejected reports whether Clerk refused the request (a 4xx other

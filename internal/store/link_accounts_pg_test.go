@@ -36,8 +36,13 @@ func (x *linkTest) ripen() []string {
 
 // decide runs the decision with a verdict; asked reports that it was called.
 func (x *linkTest) decide(id string, v store.LinkAccountVerdict, verr error) (asked bool, err error) {
-	err = x.st.DecideLinkAccount(context.Background(), id, time.Hour, func(_ context.Context, a store.LinkAccount) (store.LinkAccountVerdict, error) {
+	err = x.st.DecideLinkAccount(context.Background(), id, time.Hour, func(_ store.LinkAccount, intent store.DeleteIntent) (store.LinkAccountVerdict, error) {
 		asked = true
+		if v.Gone {
+			if err := intent(context.Background()); err != nil {
+				x.t.Error(err)
+			}
+		}
 		return v, verr
 	})
 	return asked, err
@@ -45,13 +50,13 @@ func (x *linkTest) decide(id string, v store.LinkAccountVerdict, verr error) (as
 
 func (x *linkTest) resetAccounts() {
 	x.t.Helper()
-	exec(x.t, x.pool, `TRUNCATE listeners, listener_links, listener_link_accounts CASCADE`)
+	exec(x.t, x.pool, `TRUNCATE listeners, listener_links, listener_link_accounts, listener_invited_emails CASCADE`)
 }
 
 func (x *linkTest) state(id string) string {
 	x.t.Helper()
 	var s string
-	err := x.pool.QueryRow(context.Background(), `SELECT CASE WHEN deleted_at IS NOT NULL THEN 'deleted' WHEN kept_reason IS NOT NULL THEN 'kept '||kept_reason
+	err := x.pool.QueryRow(context.Background(), `SELECT CASE WHEN deleted_at IS NOT NULL THEN 'deleted' WHEN delete_started_at IS NOT NULL THEN 'deleting' WHEN kept_reason IS NOT NULL THEN 'kept '||kept_reason
 		WHEN candidate_since IS NOT NULL THEN 'candidate' ELSE 'used' END FROM listener_link_accounts WHERE clerk_user_id = $1`, id).Scan(&s)
 	if err != nil {
 		x.t.Fatal(err)
@@ -233,7 +238,10 @@ func TestPGUnusedAccountFriendReturns(t *testing.T) {
 		started, release := make(chan struct{}), make(chan struct{})
 		var wg sync.WaitGroup
 		wg.Go(func() {
-			err := x.st.DecideLinkAccount(ctx, "user_old", time.Hour, func(context.Context, store.LinkAccount) (store.LinkAccountVerdict, error) {
+			err := x.st.DecideLinkAccount(ctx, "user_old", time.Hour, func(_ store.LinkAccount, intent store.DeleteIntent) (store.LinkAccountVerdict, error) {
+				if err := intent(ctx); err != nil {
+					t.Error(err)
+				}
 				close(started)
 				<-release
 				return store.LinkAccountVerdict{Gone: true}, nil
@@ -301,6 +309,8 @@ func TestPGUnusedAccountInvitedAgain(t *testing.T) {
 		"re-grant": func() error {
 			row := x.invited("typo@example.com", nil, nil)
 			exec(t, x.pool, `UPDATE listener_link_accounts SET kept_reason = NULL`)
+			exec(t, x.pool, `TRUNCATE listener_invited_emails`)
+			exec(t, x.pool, `UPDATE listeners SET via_link = true WHERE id = $1`, row)
 			exec(t, x.pool, `UPDATE listeners SET invited_email = NULL WHERE id = $1`, row)
 			if _, err := x.st.RevokeListener(ctx, row); err != nil {
 				return err
@@ -378,7 +388,10 @@ func TestPGUnusedAccountRaces(t *testing.T) {
 		var wg sync.WaitGroup
 		var decideErr, useErr error
 		wg.Go(func() {
-			decideErr = x.st.DecideLinkAccount(ctx, "user_typo", time.Hour, func(context.Context, store.LinkAccount) (store.LinkAccountVerdict, error) {
+			decideErr = x.st.DecideLinkAccount(ctx, "user_typo", time.Hour, func(_ store.LinkAccount, intent store.DeleteIntent) (store.LinkAccountVerdict, error) {
+				if err := intent(ctx); err != nil {
+					t.Error(err)
+				}
 				close(started)
 				<-release
 				return store.LinkAccountVerdict{Gone: true}, nil

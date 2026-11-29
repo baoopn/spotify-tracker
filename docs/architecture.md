@@ -1027,27 +1027,37 @@ Clerk instance may serve other apps:
   once every link of it, and every link claimed with the email, ended at least
   an hour ago. The record must also have been a candidate for an hour; a new
   claim of the email starts that over. An email an admin
-  ever invited (invite, Resend, Re-grant) or an account bound to a listener is
-  kept for good.
+  ever invited (invite, Resend, Re-grant; remembered in
+  `listener_invited_emails`) or an account bound to a listener is kept for
+  good.
 - A friend who comes back with a new link and the same email takes that row
   over, and the claim makes a new account. A claim that meets the deletion
   looks the account up again and makes a new one.
-- Right before deleting, the account is read from Clerk again. It must be
-  exactly as it was created: never signed in, no session of any status, no
-  metadata, role, name, username, password, second factor, phone, passkey,
-  wallet or external account, only our email with nothing linked to it, not an
-  admin, not banned or locked, no organization (when Clerk can say), and created
-  when we recorded it. Anything else, or a field that is missing from the
-  reply, keeps it for good (`kept_reason`).
+- Right before deleting, the account is read from Clerk again: organizations,
+  sessions, and the user last. It must be exactly as it was created: never
+  signed in or active, no session of any status, no metadata, role, name,
+  username, image, password, second factor, phone, passkey, wallet or external
+  account, only our email with nothing linked to it, not an admin, not banned
+  or locked, no organization, created when we recorded it and not updated
+  since. Anything else, a field that is missing from the reply, or organizations
+  that Clerk does not answer for (also when the instance has them off) keeps it
+  for good (`kept_reason`).
 - The database is rechecked, Clerk is asked and the account is deleted under
-  the lock that claims, invites and re-grants take. An invite or re-grant
-  that looked the account up before its deletion gets 503 `clerk_unavailable` and tries again.
-- At most 20 deletions per run, 10 s per account, on one replica (a Redis
-  lock). A Clerk error leaves the account for the next run, and three in a row
+  the lock that claims, invites, sign-ins and re-grants take (at most 5 s for
+  one account). An invite or re-grant that looked the account up before its
+  deletion gets 503 `clerk_unavailable` and tries again.
+- The intent is committed before the call (`delete_started_at`, audited as
+  `listener.unused_account_deleting`), and the call and its outcome do not
+  depend on a shutdown. Until the outcome is known the account counts as gone,
+  so nobody is bound to it. A timeout is settled a minute later, and first of
+  all in the next run, by reading the account again: gone is audited as
+  deleted, in use is kept, anything else is a candidate again.
+- At most 20 deletions per run, on one replica (a Redis lock). A Clerk error
+  leaves the account for later (others are tried first), and three in a row
   end the run. An account that Clerk no longer has counts as done.
 - Each deletion is audited (`listener.unused_account_deleted`).
-- `LISTEN_DELETE_UNUSED_ACCOUNTS=false` turns deleting off; accounts are still
-  recorded.
+- `LISTEN_DELETE_UNUSED_ACCOUNTS=false` turns deleting off (the default in
+  development and in `docker-compose.yml`); accounts are still recorded.
 
 **Invite email.** The admin edits the invite email (subject, heading, message
 and button; plain text with `{email}` and `{site}`), stored in `settings`. An

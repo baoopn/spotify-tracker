@@ -38,6 +38,15 @@ func lockListenerLinks(ctx context.Context, q *Queries) error {
 	if _, err := q.db.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, listenerLinkLockKey); err != nil {
 		return fmt.Errorf("lock listener links: %w", err)
 	}
+	// A row an older instance wrote during a rolling deploy has no
+	// invited_email: an admin invited its email.
+	_, err := q.db.Exec(ctx, `WITH old AS (
+			UPDATE listeners SET invited_email = email, invited_user_id = clerk_user_id
+			WHERE NOT via_link AND invited_email IS NULL RETURNING email)
+		INSERT INTO listener_invited_emails SELECT DISTINCT email FROM old ON CONFLICT DO NOTHING`)
+	if err != nil {
+		return fmt.Errorf("backfill invited emails: %w", err)
+	}
 	return nil
 }
 

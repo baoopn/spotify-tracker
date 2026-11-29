@@ -52,7 +52,7 @@ func (d *LinkDirectory) Lookup(ctx context.Context, email string) (listen.LinkAc
 	}
 	res, err := d.list(ctx, usersWithEmail(email))
 	if err != nil {
-		return out, fmt.Errorf("%w: %w", listen.ErrAccountsUnavailable, stripURL(err))
+		return out, fmt.Errorf("%w: %w", listen.ErrAccountsUnavailable, cleanErr(err))
 	}
 	for _, u := range res.Users {
 		if u == nil {
@@ -98,9 +98,9 @@ func (d *LinkDirectory) Create(ctx context.Context, email string) (store.LinkAcc
 		}
 	}
 	if !errors.Is(ctx.Err(), context.Canceled) {
-		d.auth.log.ErrorContext(ctx, "creating the account of an invite link claim failed", logging.Err(stripURL(err)))
+		d.auth.log.ErrorContext(ctx, "creating the account of an invite link claim failed", logging.Err(cleanErr(err)))
 	}
-	return store.LinkAccount{}, fmt.Errorf("%w: %w", listen.ErrAccountsUnavailable, stripURL(err))
+	return store.LinkAccount{}, fmt.Errorf("%w: %w", listen.ErrAccountsUnavailable, cleanErr(err))
 }
 
 // addressRefused reports whether a Clerk error is about the address itself:

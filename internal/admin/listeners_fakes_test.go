@@ -23,6 +23,7 @@ type fakeListeners struct {
 	// beforeAccept runs inside AcceptListener before the update (races).
 	beforeAccept  func()
 	beforeRegrant func()
+	acceptErr     error
 	beforeSet     func()
 	// history is returned by ListenerHistory, keyed by listener ID.
 	history map[int64][]store.ListenPlay
@@ -201,6 +202,9 @@ func (f *fakeListeners) ListenerForUser(_ context.Context, userID, email string)
 func (f *fakeListeners) AcceptListener(_ context.Context, id int64, userID, email string) (store.Listener, bool, error) {
 	if f.beforeAccept != nil {
 		f.beforeAccept()
+	}
+	if f.acceptErr != nil {
+		return store.Listener{}, false, f.acceptErr
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()

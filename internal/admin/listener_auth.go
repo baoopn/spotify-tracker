@@ -107,6 +107,10 @@ func (a *Authenticator) listenerRow(w http.ResponseWriter, r *http.Request, ls L
 		if errors.Is(err, domain.ErrNotFound) {
 			return notInvited() // a claim took the row over meanwhile
 		}
+		if errors.Is(err, store.ErrAccountGone) {
+			writeError(w, http.StatusServiceUnavailable, "auth_unavailable", "could not verify the user with Clerk")
+			return store.Listener{}, false
+		}
 		if err != nil {
 			a.log.ErrorContext(ctx, "listener accept failed", logging.Err(err))
 			writeError(w, http.StatusInternalServerError, "internal", "internal server error")

@@ -284,12 +284,17 @@ func (q *Queries) ListenerForUser(ctx context.Context, clerkUserID, email string
 //   - that link is cancelled, expired or claimed with another email, and no
 //     admin invited this email, or
 //   - the user or the email was revoked before (even under another email).
+//
+// ErrAccountGone when the account is being deleted as unused.
 func (s *Store) AcceptListener(ctx context.Context, id int64, clerkUserID, email string) (Listener, bool, error) {
 	var out Listener
 	accepted := false
 	email = strings.ToLower(strings.TrimSpace(email))
 	err := s.InTx(ctx, func(q *Queries) error {
 		if err := lockListenerLinks(ctx, q); err != nil {
+			return err
+		}
+		if err := accountsAlive(ctx, q, clerkUserID); err != nil {
 			return err
 		}
 		l, err := scanListener(q.db.QueryRow(ctx, `UPDATE listeners l
@@ -309,6 +314,10 @@ func (s *Store) AcceptListener(ctx context.Context, id int64, clerkUserID, email
 			return listenerErr("accept listener", err)
 		}
 		out, accepted = l, true
+		// A listener's account is never deleted as unused.
+		if err := keepLinkAccounts(ctx, q, l.Email, &clerkUserID); err != nil {
+			return err
+		}
 		// The claimed link is used; any other open link of the row is over.
 		_, err = q.db.Exec(ctx, `UPDATE listener_links SET
 				used_at = CASE WHEN claimed_email = $2 THEN now() END,

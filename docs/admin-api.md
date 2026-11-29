@@ -302,14 +302,16 @@ type Listener = {
 | Method | Path | Body | Response |
 |---|---|---|---|
 | GET | `/admin/api/listeners` | – | `{ data: Listener[], listen_enabled: boolean, audio_configured: boolean, listen_url: string }`: active, then invited, then revoked, newest invitation first (at most 500) |
-| POST | `/admin/api/listeners` | `{ "email": string }` | `201 { data: Listener, invitation_sent: boolean, email_via: EmailVia }` (`invitation_sent` is `false` for an existing account) |
-| POST | `/admin/api/listeners/{id}/resend` | – | `{ data: Listener, email_via: EmailVia }`: revokes the old Clerk invitation and sends a new one |
+| POST | `/admin/api/listeners` | `{ "email": string }` | `201 { data: Listener, invitation_sent: boolean, email_via: EmailVia }` |
+| POST | `/admin/api/listeners/{id}/resend` | – | `{ data: Listener, email_via: EmailVia }`: revokes the old Clerk invitation and sends a new one; someone who has an account by now is bound to it and gets a plain link instead |
 | POST | `/admin/api/listeners/{id}/revoke` | – | `{ data: Listener, clerk_cleanup: "ok" \| "failed" \| "skipped" }` |
 | POST | `/admin/api/listeners/{id}/regrant` | – | `{ data: Listener, invitation_sent: boolean, email_via: EmailVia }`: brings a revoked listener back on the same row |
 | GET | `/admin/api/listeners/{id}/history?limit=&cursor=` | – | `{ data: ListenPlay[], next_cursor: string \| null }`: the listener's counted plays (any status, revoked too), newest first; `limit` 1 to 100, default 50 |
 | GET | `/admin/api/listeners/live` | – | `{ data: LivePresence[] }`: who is on `/listen` right now (presence lasts 90 s after the last ping), listening first, then following, then idle, each by `since`; revoked listeners are left out |
 
 `EmailVia = "smtp" | "clerk" | "none"`: how the invite email went out.
+`invitation_sent` is `false` for an existing account, and when no email went
+out (`none`: SMTP failed and the invitation could not be replaced; use Resend).
 
 `listen_enabled` mirrors `LISTEN_ENABLED`, `audio_configured` reports whether
 the S3 settings are complete, and `listen_url` is `PUBLIC_URL + "/listen"`.
@@ -360,7 +362,8 @@ type Link = {
 | POST | `/admin/api/listeners/links/{id}/cancel` | – | `{ data: Link }` |
 
 Errors: `422 validation_failed` with `fields.label`; `404 not_found`;
-`409 not_pending` (the listener is not `invited`); `409 too_many_links` (50
+`409 not_pending` (the listener is not `invited`); `409 was_revoked` (its email
+or account has a revoked row, so no claim could succeed); `409 too_many_links` (50
 links are open or claimed); `409 not_open` (cancelling a link that ended).
 Cancelling a claimed link ends its pending access; after acceptance it
 changes nothing.
@@ -423,7 +426,9 @@ Errors:
   `503 clerk_unavailable` on a network error, 5xx or 429 from Clerk.
 - Resend: `404 not_found`; `409 not_pending` when the row is not `invited`;
   `409 no_invitation` ("This person already has an account. Ask them to sign
-  in at /listen.") for an existing account; `409 clerk_rejected` /
+  in at /listen.") for a row bound to an account; `409 was_revoked` when the
+  email came from a link and the person was revoked before; `409
+  listener_exists` when the account is another listener; `409 clerk_rejected` /
   `503 clerk_unavailable` as above.
 - Revoke: `404 not_found`; `409 already_revoked`. The row is revoked first;
   then a pending invitation is revoked in Clerk and the `listener` role is

@@ -31,6 +31,8 @@ type listenerAdminStore interface {
 	GetListener(ctx context.Context, id int64) (store.Listener, error)
 	CreateListener(ctx context.Context, n store.NewListener) (store.Listener, error)
 	SetListenerInvitation(ctx context.Context, id int64, email, invitationID string) (store.Listener, error)
+	ApproveListener(ctx context.Context, id int64, email, clerkUserID string) (store.Listener, error)
+	WasRevoked(ctx context.Context, email, clerkUserID string) (bool, error)
 	RevokeListener(ctx context.Context, id int64) (store.Listener, error)
 	RegrantListener(ctx context.Context, id int64, g store.Regrant) (store.Listener, error)
 	ListenerForUser(ctx context.Context, clerkUserID, email string) (store.Listener, error)

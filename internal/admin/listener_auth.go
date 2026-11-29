@@ -104,6 +104,9 @@ func (a *Authenticator) listenerRow(w http.ResponseWriter, r *http.Request, ls L
 	touched := false
 	if row.Status == store.ListenerInvited {
 		cur, accepted, err := ls.AcceptListener(ctx, row.ID, u.ID, u.Email)
+		if errors.Is(err, domain.ErrNotFound) {
+			return notInvited() // a claim took the row over meanwhile
+		}
 		if err != nil {
 			a.log.ErrorContext(ctx, "listener accept failed", logging.Err(err))
 			writeError(w, http.StatusInternalServerError, "internal", "internal server error")

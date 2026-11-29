@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
+	"strings"
 
 	"github.com/clerk/clerk-sdk-go/v2"
 	"github.com/clerk/clerk-sdk-go/v2/invitation"
@@ -22,7 +24,8 @@ type listenerClerk interface {
 	// RevokeInvitation revokes a pending invitation. An invitation that is
 	// already accepted or revoked is not an error.
 	RevokeInvitation(ctx context.Context, id string) error
-	// FindUser finds the Clerk user with this email address.
+	// FindUser finds the Clerk user who owns this email address: it is verified
+	// on the account. An unverified address proves nothing and is not found.
 	FindUser(ctx context.Context, email string) (id, role string, found bool, err error)
 	// UserRole reads a user's public_metadata.role (found is false when
 	// Clerk no longer has the user).
@@ -60,16 +63,47 @@ func (sdkListenerClerk) RevokeInvitation(ctx context.Context, id string) error {
 }
 
 func (sdkListenerClerk) FindUser(ctx context.Context, email string) (string, string, bool, error) {
-	list, err := user.List(ctx, &user.ListParams{EmailAddresses: []string{email}})
+	list, err := user.List(ctx, usersWithEmail(email))
 	if err != nil {
-		return "", "", false, err
+		return "", "", false, stripURL(err)
 	}
 	for _, u := range list.Users {
-		if u != nil {
+		if ownsEmail(u, email) {
 			return u.ID, metadataRole(u.PublicMetadata), true, nil
 		}
 	}
 	return "", "", false, nil
+}
+
+// usersWithEmail lists the users with an email address, verified or not.
+// Several may have it (only a verified address is unique), so it asks for
+// more than Clerk's default page.
+func usersWithEmail(email string) *user.ListParams {
+	limit := int64(100)
+	return &user.ListParams{ListParams: clerk.ListParams{Limit: &limit}, EmailAddresses: []string{email}}
+}
+
+// ownsEmail reports whether email is a verified address of u.
+func ownsEmail(u *clerk.User, email string) bool {
+	if u == nil {
+		return false
+	}
+	for _, e := range u.EmailAddresses {
+		if e != nil && strings.EqualFold(e.EmailAddress, email) && e.Verification != nil && e.Verification.Status == "verified" {
+			return true
+		}
+	}
+	return false
+}
+
+// stripURL drops the request URL (it has the email in its query) from a
+// network error, so it can be logged.
+func stripURL(err error) error {
+	var uerr *url.Error
+	if errors.As(err, &uerr) {
+		return uerr.Err
+	}
+	return err
 }
 
 func (sdkListenerClerk) UserRole(ctx context.Context, userID string) (string, bool, error) {

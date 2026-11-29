@@ -76,6 +76,10 @@ func (a *API) createLink(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrListenerNotPending):
 		writeError(w, http.StatusConflict, "not_pending", "this invitation is no longer pending")
 		return
+	case errors.Is(err, store.ErrListenerWasRevoked):
+		writeError(w, http.StatusConflict, "was_revoked",
+			"This person was revoked before, so a link cannot let them in. Send the invitation by email, or use Re-grant.")
+		return
 	case errors.Is(err, store.ErrTooManyLinks):
 		writeError(w, http.StatusConflict, "too_many_links",
 			"at most "+strconv.Itoa(listen.LinkMaxOpen)+" links can be open; cancel some first")

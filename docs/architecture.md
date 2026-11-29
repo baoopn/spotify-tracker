@@ -959,9 +959,13 @@ an addition. Links live in `listener_links`.
   public, with the Turnstile rules of invite requests and 10 claims per hour
   per client. It answers 200 `{"ok": true}` or an error, nothing else.
 - **A claim proves nothing about the email.** It returns no ticket, sign-in
-  token or session and marks nothing used. It notes the email on the link's
-  pending listener row and, when Clerk has no account with it, creates one
-  with no role and no password. The visitor then signs in with the code Clerk
+  token or session and marks nothing used. When no Clerk account owns the
+  email, it creates one with no role and no password (only after the link and
+  the email are known to be usable), and then notes the email on the link's
+  pending listener row. An account owns an email only when that address is
+  verified on it; an unverified one counts for refusals only. When Clerk cannot
+  create the account the answer is 503 `clerk_unavailable`, and neither the row
+  nor the claims change. The visitor then signs in with the code Clerk
   emails, which proves the email, and the first request to `/listen` accepts
   the row. Clerk marks the address of an account made this way as verified;
   that lets nobody in, because the emailed code is the only way to sign in.
@@ -974,37 +978,51 @@ an addition. Links live in `listener_links`.
   Clerk accounts that have the email is checked, and their user IDs. An
   existing account is never changed.
 - A claim may be repeated (a typo) until accepted: 5 other emails at most per
-  link, refused ones included; repeating the current email is free.
-- Acceptance checks again. A row whose email came from a link
-  (`listeners.via_link`) is accepted only while its link is open and claimed
-  with that email, or after an admin emailed an invitation to it (Resend). It
-  is never accepted for a Clerk user who has a revoked row, even under another
-  email. So cancelling the link, or letting it expire, ends the pending
-  access. A claim with the email the admin had invited keeps the admin's
-  invite. Acceptance marks the claimed link used and ends the row's others, in
-  one transaction.
+  link, refused ones included; repeating the current email is free and changes
+  nothing (an invitation an admin sent since stays).
+- Acceptance checks again. The row remembers the email an admin invited
+  (`listeners.invited_email`, NULL for a row only links made). While its email
+  is another one, it is accepted only while its link is open and claimed with
+  that email, so cancelling the link, or letting it expire, ends the pending
+  access. A row with the admin's invited email does not depend on a link: a
+  claim of that email, or a claim back to it after another one, leaves it
+  accepted after a sign-in with it (also on the account the admin's invite was
+  bound to), even though its emailed invitation was revoked. Resend makes the
+  current email the admin's own.
+- A row whose email came from a link (`listeners.via_link`) is never accepted
+  for a Clerk user who has a revoked row, even under another email. Resend and
+  Get link refuse such a person too (409 `was_revoked`). Acceptance marks the
+  claimed link used and ends the row's others, in one transaction.
 - A claim takes over the pending row an ended link left with the same email:
   a friend whose link expired can use the same email with a new one. The row
-  must have been made by links only (`listeners.link_created`), never accepted
-  or bound to an account, not revoked, and all its links must have ended. The
+  must have been made by links only (no `invited_email`), never accepted or bound
+  to an account, not revoked, and all its links must have ended. The
   new link is bound to it in the same transaction; a link that already has a
   row keeps its own, and the left row goes (its ended links move along).
   A row an admin invited by email, re-sent or re-granted is never taken over
   by an unrelated link (409 `email_not_usable`).
-- A claim on an emailed invitation's row revokes that Clerk invitation.
+- A link's first claim on an emailed invitation's row, and a claim with another
+  email, revoke that Clerk invitation.
 - Creating, claiming and cancelling links, and accepting, revoking and
   re-granting listeners take one advisory lock, so a claim and an accept
   cannot make two people.
 - A revoked person returns only through Re-grant, which keeps the row and its
   history.
-- Links are deleted 90 days after they end, by the daily prune. A pending row
-  without its link is not accepted.
+- Links are deleted 90 days after they end, by the daily prune, and with the
+  last of its links the pending row that only they made. A pending row without
+  its link is not accepted.
 
 **Invite email.** The admin edits the invite email (subject, heading, message
 and button; plain text with `{email}` and `{site}`), stored in `settings`. An
 invitation is created in Clerk without Clerk's email, and sent over the app's
 own SMTP in the alert layout (escaped, one header line, at most 8 s). If that
-is not possible, that invitation is revoked and a new one is sent by Clerk.
+is not possible, that invitation is revoked and a new one is sent by Clerk. A
+failed send may still have arrived, so at most one invitation stays alive: when
+the first cannot be revoked, no second is made (`email_via` is `none`, and the
+row keeps the first). An email whose link cannot go on the button is not sent.
+Resend first looks for an account with the email verified: one gets the role
+(when it has none) and a plain `/listen` link instead of an invitation. The row
+is stored even when the admin's browser leaves meanwhile.
 The invitation URL signs its holder up, so it is never logged or returned.
 Only the SMTP host and sender are needed, not alert recipients.
 

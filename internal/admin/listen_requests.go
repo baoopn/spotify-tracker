@@ -116,7 +116,7 @@ func (a *API) inviteRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.audit(r, "listener.request_invited", map[string]any{"id": req.ID, "email": req.Email})
-	writeJSON(w, http.StatusCreated, map[string]any{"data": toListenerView(res.listener), "invitation_sent": !res.found,
+	writeJSON(w, http.StatusCreated, map[string]any{"data": toListenerView(res.listener), "invitation_sent": res.sent(),
 		"email_via": res.via, "request": req})
 }
 

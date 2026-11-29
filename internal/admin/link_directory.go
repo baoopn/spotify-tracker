@@ -2,9 +2,10 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
+	"log/slog"
 	"strings"
 
 	"github.com/clerk/clerk-sdk-go/v2"
@@ -35,21 +36,24 @@ func NewLinkDirectory(auth *Authenticator) *LinkDirectory {
 	return &LinkDirectory{auth: auth, list: user.List, create: user.Create, revoke: sdkListenerClerk{}.RevokeInvitation}
 }
 
-// Lookup finds the Clerk accounts with email (reading only). Refuse is set
-// for an admin (by email, user ID or role) or a banned account.
+// Lookup finds the Clerk accounts with email (reading only). Owned is set when
+// it is a verified address of one of them. Refuse is set for an admin (by
+// email, user ID or role) or a banned account; there, as in UserIDs and
+// Emails, an unverified address counts too.
 func (d *LinkDirectory) Lookup(ctx context.Context, email string) (listen.LinkAccounts, error) {
 	out := listen.LinkAccounts{Refuse: d.auth.isAdmin(User{Email: email})}
 	if out.Refuse {
 		return out, nil // no need to ask
 	}
-	res, err := d.list(ctx, &user.ListParams{EmailAddresses: []string{email}})
+	res, err := d.list(ctx, usersWithEmail(email))
 	if err != nil {
-		return out, fmt.Errorf("%w: %w", listen.ErrAccountsUnavailable, err)
+		return out, fmt.Errorf("%w: %w", listen.ErrAccountsUnavailable, stripURL(err))
 	}
 	for _, u := range res.Users {
 		if u == nil {
 			continue
 		}
+		out.Owned = out.Owned || ownsEmail(u, email)
 		out.UserIDs = append(out.UserIDs, u.ID)
 		role := metadataRole(u.PublicMetadata)
 		out.Refuse = out.Refuse || u.Banned || d.auth.isAdmin(User{ID: u.ID, Role: role})
@@ -65,29 +69,50 @@ func (d *LinkDirectory) Lookup(ctx context.Context, email string) (listen.LinkAc
 	return out, nil
 }
 
-// Create adds an account with email: no role, no password, no session. An
-// account that appeared meanwhile is left as it is.
+// Create adds an account with email: no role, no password, no session. It
+// answers listen.ErrAccountExists when Clerk has the address already,
+// listen.ErrEmailNotUsable when Clerk refuses the address itself, and
+// listen.ErrAccountsUnavailable for everything else (also a setup problem of
+// the Clerk instance, which is logged as an error).
 func (d *LinkDirectory) Create(ctx context.Context, email string) error {
 	skip := true
 	_, err := d.create(ctx, &user.CreateParams{EmailAddresses: &[]string{email}, SkipPasswordRequirement: &skip})
-	var apiErr *clerk.APIErrorResponse
-	switch {
-	case err == nil:
+	if err == nil {
 		return nil
-	case !errors.As(err, &apiErr):
-		return fmt.Errorf("%w: %w", listen.ErrAccountsUnavailable, err)
 	}
-	for _, e := range apiErr.Errors {
-		if e.Code == "form_identifier_exists" {
-			return nil
+	var apiErr *clerk.APIErrorResponse
+	if errors.As(err, &apiErr) {
+		for _, e := range apiErr.Errors {
+			switch {
+			case e.Code == "form_identifier_exists":
+				return listen.ErrAccountExists
+			case addressRefused(e):
+				d.auth.log.WarnContext(ctx, "clerk refused the address of an invite link claim", slog.String("code", e.Code))
+				return listen.ErrEmailNotUsable
+			}
 		}
 	}
-	if st := apiErr.HTTPStatusCode; st == http.StatusBadRequest || st == http.StatusUnprocessableEntity {
-		// Clerk refuses the address (blocked, disposable, not valid).
-		d.auth.log.WarnContext(ctx, "clerk refused an invite link account", logging.Err(err))
-		return listen.ErrEmailNotUsable
+	if !errors.Is(ctx.Err(), context.Canceled) {
+		d.auth.log.ErrorContext(ctx, "creating the account of an invite link claim failed", logging.Err(stripURL(err)))
 	}
-	return fmt.Errorf("%w: %w", listen.ErrAccountsUnavailable, err)
+	return fmt.Errorf("%w: %w", listen.ErrAccountsUnavailable, stripURL(err))
+}
+
+// addressRefused reports whether a Clerk error is about the address itself:
+// blocked or disposable, not on the allow list or on the block list, or not a
+// valid address.
+func addressRefused(e clerk.Error) bool {
+	switch e.Code {
+	case "form_email_address_blocked", "not_allowed_access":
+		return true
+	case "form_param_format_invalid":
+		var meta struct {
+			ParamName string `json:"param_name"`
+		}
+		_ = json.Unmarshal(e.Meta, &meta)
+		return strings.HasPrefix(meta.ParamName, "email_address")
+	}
+	return false
 }
 
 // RevokeInvitation revokes a pending invitation.

@@ -55,14 +55,22 @@ DROP TABLE listener_invited_emails;
 -- Without links nothing would limit a pending row whose email came from one: rows only links made
 -- go, and the others get the email the admin invited back.
 DELETE FROM listeners WHERE status = 'invited' AND via_link AND invited_email IS NULL;
--- Unless someone else has that email by now: then this row ends instead.
+-- Unless another row keeps that email, or an earlier one gets it: then this row ends instead. An
+-- email that a row to be restored has now does not count: that row gives it up.
 UPDATE listeners r SET status = 'revoked', revoked_at = now()
 WHERE r.status = 'invited' AND r.via_link AND r.invited_email <> r.email AND EXISTS (
-    SELECT 1 FROM listeners l WHERE l.id <> r.id AND l.status <> 'revoked' AND (l.email = r.invited_email OR
-        (l.id < r.id AND l.status = 'invited' AND l.via_link AND l.invited_email = r.invited_email)));
-UPDATE listeners r SET email = invited_email, clerk_invitation_id = NULL, clerk_user_id = (
+    SELECT 1 FROM listeners l WHERE l.id <> r.id AND l.status <> 'revoked' AND CASE
+        WHEN l.status = 'invited' AND l.via_link AND l.invited_email <> l.email
+            THEN l.id < r.id AND l.invited_email = r.invited_email
+        ELSE l.email = r.invited_email END);
+-- All of them give up their email and account first, so they can swap.
+UPDATE listeners SET email = 'down-' || id || '@example.invalid', clerk_user_id = NULL, clerk_invitation_id = NULL
+WHERE status = 'invited' AND via_link AND invited_email <> email;
+-- An account that several rows were invited with goes to the first.
+UPDATE listeners r SET email = invited_email, clerk_user_id = (
     SELECT r.invited_user_id WHERE NOT EXISTS (SELECT 1 FROM listeners l
-        WHERE l.id <> r.id AND l.status <> 'revoked' AND l.clerk_user_id = r.invited_user_id))
+        WHERE l.id <> r.id AND l.status <> 'revoked' AND (l.clerk_user_id = r.invited_user_id OR (l.id < r.id
+            AND l.status = 'invited' AND l.via_link AND l.invited_email <> l.email AND l.invited_user_id = r.invited_user_id))))
 WHERE r.status = 'invited' AND r.via_link AND r.invited_email <> r.email;
 ALTER TABLE listeners DROP COLUMN invited_user_id;
 ALTER TABLE listeners DROP COLUMN invited_email;

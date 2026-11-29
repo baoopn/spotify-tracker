@@ -63,8 +63,8 @@ func newTestRequests() (*Requests, *fakeRequestStore, *fakeMailer, *memRate, *by
 	rate := &memRate{m: map[string]int64{}}
 	var logs bytes.Buffer
 	now := time.Date(2026, 11, 26, 12, 40, 0, 0, time.UTC)
-	q := &Requests{db: db, rate: rate, mail: m, log: slog.New(slog.NewTextHandler(&logs, nil)),
-		now:    func() time.Time { return now },
+	q := &Requests{db: db, gate: gate{rate: rate, now: func() time.Time { return now }}, mail: m,
+		log:    slog.New(slog.NewTextHandler(&logs, nil)),
 		goFunc: func(f func()) { f() },
 		email: func(r store.ListenRequest) notify.Email {
 			return notify.Email{Subject: "Listen-along request from " + r.Name}

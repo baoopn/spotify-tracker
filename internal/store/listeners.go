@@ -117,9 +117,9 @@ func (q *Queries) CreateListener(ctx context.Context, n NewListener) (Listener, 
 
 // SetListenerInvitation stores a new Clerk invitation ID on a listener still
 // invited with email (domain.ErrNotFound otherwise: the invitation went to an
-// address that is no longer the row's).
+// address that is no longer the row's). The row is the admin's own from then on.
 func (q *Queries) SetListenerInvitation(ctx context.Context, id int64, email, invitationID string) (Listener, error) {
-	l, err := scanListener(q.db.QueryRow(ctx, `UPDATE listeners SET clerk_invitation_id = $2
+	l, err := scanListener(q.db.QueryRow(ctx, `UPDATE listeners SET clerk_invitation_id = $2, link_created = false
 		WHERE id = $1 AND status = 'invited' AND email = $3 RETURNING `+listenerColumns, id, invitationID, email))
 	if err != nil {
 		return Listener{}, listenerErr("set listener invitation", err)
@@ -172,10 +172,10 @@ func (s *Store) RegrantListener(ctx context.Context, id int64, g Regrant) (Liste
 		if err := lockListenerLinks(ctx, q); err != nil {
 			return err
 		}
-		sql, args := `UPDATE listeners SET status = 'active', revoked_at = NULL, via_link = false
+		sql, args := `UPDATE listeners SET status = 'active', revoked_at = NULL, via_link = false, link_created = false
 			WHERE id = $1 AND status = 'revoked' RETURNING `, []any{id}
 		if !g.Active {
-			sql, args = `UPDATE listeners SET status = 'invited', revoked_at = NULL, accepted_at = NULL, via_link = false,
+			sql, args = `UPDATE listeners SET status = 'invited', revoked_at = NULL, accepted_at = NULL, via_link = false, link_created = false,
 					clerk_user_id = $2, clerk_invitation_id = $3
 				WHERE id = $1 AND status = 'revoked' RETURNING `, []any{id, g.ClerkUserID, g.ClerkInvitationID}
 		}

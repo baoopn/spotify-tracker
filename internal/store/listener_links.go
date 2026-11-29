@@ -240,7 +240,8 @@ func (q *Queries) LinkClaimable(ctx context.Context, hash []byte, email string, 
 }
 
 // ClaimListenerLink gives the link's pending listener row the claimed email,
-// creating the row on the first claim. It accepts nothing and marks nothing
+// creating the row on the first claim, or taking over the pending row an ended
+// link left with that email (see endedRow). It accepts nothing and marks nothing
 // used: the row becomes a listener only in AcceptListener, after a sign-in
 // with that email. ErrLinkInvalid for a link that cannot be claimed
 // (maxClaims counts every attempt with another email, refused ones too), and
@@ -261,7 +262,11 @@ func (s *Store) ClaimListenerLink(ctx context.Context, c LinkClaim, maxClaims in
 			return ErrLinkInvalid
 		}
 		out.LinkID, out.Again = l.id, l.email != nil && *l.email == c.Email
-		if refused, err = claimRefused(ctx, q, c, l.listenerID); err != nil {
+		dead, err := endedRow(ctx, q, c.Email, l.listenerID)
+		if err != nil {
+			return err
+		}
+		if refused, err = claimRefused(ctx, q, c, l.listenerID, dead); err != nil {
 			return err
 		}
 		if refused {
@@ -270,7 +275,7 @@ func (s *Store) ClaimListenerLink(ctx context.Context, c LinkClaim, maxClaims in
 			_, err := q.db.Exec(ctx, `UPDATE listener_links SET claims = claims + 1 WHERE id = $1`, l.id)
 			return err
 		}
-		if err := claimRow(ctx, q, c.Email, l, &out); err != nil {
+		if err := claimRow(ctx, q, c.Email, l, dead, &out); err != nil {
 			return err
 		}
 		_, err = q.db.Exec(ctx, `UPDATE listener_links SET listener_id = $2, claimed_email = $3,
@@ -291,9 +296,29 @@ func (s *Store) ClaimListenerLink(ctx context.Context, c LinkClaim, maxClaims in
 	return out, nil
 }
 
+// endedRow finds (and locks) the pending row with email that links made and
+// then left: never accepted or bound, no admin invited it (an emailed
+// invitation makes it theirs), and all its links have ended. nil for none.
+func endedRow(ctx context.Context, q *Queries, email string, own *int64) (*int64, error) {
+	var id int64
+	err := q.db.QueryRow(ctx, `SELECT id FROM listeners l
+		WHERE email = $1 AND status = 'invited' AND link_created AND via_link
+			AND clerk_user_id IS NULL AND clerk_invitation_id IS NULL AND accepted_at IS NULL
+			AND id IS DISTINCT FROM $2::bigint
+			AND NOT EXISTS (SELECT 1 FROM listener_links k WHERE k.listener_id = l.id AND `+linkOpen+`)
+		FOR UPDATE`, email, own).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("find ended listener: %w", err)
+	}
+	return &id, nil
+}
+
 // claimRefused reports whether the email (or an account that has it) may not
-// be used: revoked before, or a live listener other than own.
-func claimRefused(ctx context.Context, q *Queries, c LinkClaim, own *int64) (bool, error) {
+// be used: revoked before, or a live listener other than own and dead.
+func claimRefused(ctx context.Context, q *Queries, c LinkClaim, own, dead *int64) (bool, error) {
 	if c.Refuse {
 		return true, nil
 	}
@@ -301,22 +326,38 @@ func claimRefused(ctx context.Context, q *Queries, c LinkClaim, own *int64) (boo
 	var refused bool
 	err := q.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM listeners
 		WHERE (email = ANY($1::text[]) OR clerk_user_id = ANY($2::text[]))
-			AND (status = 'revoked' OR id IS DISTINCT FROM $3::bigint))`, emails, append([]string{}, c.UserIDs...), own).Scan(&refused)
+			AND (status = 'revoked' OR (id IS DISTINCT FROM $3::bigint AND id IS DISTINCT FROM $4::bigint)))`,
+		emails, append([]string{}, c.UserIDs...), own, dead).Scan(&refused)
 	if err != nil {
 		return false, fmt.Errorf("check claimed email: %w", err)
 	}
 	return refused, nil
 }
 
-// claimRow creates or updates the link's listener row.
-func claimRow(ctx context.Context, q *Queries, email string, l openLink, out *ClaimedLink) error {
+// claimRow creates, takes over (dead) or updates the link's listener row.
+func claimRow(ctx context.Context, q *Queries, email string, l openLink, dead *int64, out *ClaimedLink) error {
+	if l.listenerID == nil && dead != nil {
+		out.ListenerID = *dead // it has this email already
+		return nil
+	}
 	if l.listenerID == nil {
-		err := q.db.QueryRow(ctx, `INSERT INTO listeners (email, invited_by, via_link) VALUES ($1, $2, true) RETURNING id`,
+		err := q.db.QueryRow(ctx, `INSERT INTO listeners (email, invited_by, via_link, link_created)
+			VALUES ($1, $2, true, true) RETURNING id`,
 			email, l.createdBy).Scan(&out.ListenerID)
 		if err != nil {
 			return listenerErr("create claimed listener", err)
 		}
 		return nil
+	}
+	if dead != nil {
+		// The link has a row of its own: keep that one person. The ended links
+		// move to it (they stay ended) and the row they left goes.
+		if _, err := q.db.Exec(ctx, `UPDATE listener_links SET listener_id = $2 WHERE listener_id = $1`, *dead, *l.listenerID); err != nil {
+			return fmt.Errorf("move ended links: %w", err)
+		}
+		if _, err := q.db.Exec(ctx, `DELETE FROM listeners WHERE id = $1`, *dead); err != nil {
+			return fmt.Errorf("delete ended listener: %w", err)
+		}
 	}
 	// The same email keeps what the row already was (an admin's own invite
 	// stays one); another email makes it link-created, bound to no account.

@@ -969,7 +969,7 @@ an addition. Links live in `listener_links`.
   the email with no proof, and `ADMIN_ALLOWED_EMAILS` authorizes by email.
 - Unknown, expired, cancelled and used links, and links out of claims, all
   answer 410 `link_invalid`. An email that is revoked, already a live listener
-  (other than the link's own row), an admin (allow-list or role) or banned,
+  (other than the link's own row, or one it takes over, below), an admin (allow-list or role) or banned,
   or that Clerk refuses, answers 409 `email_not_usable`, always the same. Every address of the
   Clerk accounts that have the email is checked, and their user IDs. An
   existing account is never changed.
@@ -983,6 +983,14 @@ an addition. Links live in `listener_links`.
   access. A claim with the email the admin had invited keeps the admin's
   invite. Acceptance marks the claimed link used and ends the row's others, in
   one transaction.
+- A claim takes over the pending row an ended link left with the same email:
+  a friend whose link expired can use the same email with a new one. The row
+  must have been made by links only (`listeners.link_created`), never accepted
+  or bound to an account, not revoked, and all its links must have ended. The
+  new link is bound to it in the same transaction; a link that already has a
+  row keeps its own, and the left row goes (its ended links move along).
+  A row an admin invited by email, re-sent or re-granted is never taken over
+  by an unrelated link (409 `email_not_usable`).
 - A claim on an emailed invitation's row revokes that Clerk invitation.
 - Creating, claiming and cancelling links, and accepting, revoking and
   re-granting listeners take one advisory lock, so a claim and an accept

@@ -22,10 +22,14 @@ CREATE INDEX listener_links_listener_idx ON listener_links (listener_id) WHERE l
 -- True when the row's email came from a link: until accepted, its access ends with that link
 -- (unless an admin emailed an invitation since), and it never lets a revoked person in.
 ALTER TABLE listeners ADD COLUMN via_link boolean NOT NULL DEFAULT false;
+-- True while only links made the row (no admin invited it): when its links have all ended, a new
+-- link may take its email over.
+ALTER TABLE listeners ADD COLUMN link_created boolean NOT NULL DEFAULT false;
 -- +goose StatementEnd
 
 -- +goose Down
 -- +goose StatementBegin
+ALTER TABLE listeners DROP COLUMN link_created;
 ALTER TABLE listeners DROP COLUMN via_link;
 DROP TABLE listener_links;
 -- +goose StatementEnd

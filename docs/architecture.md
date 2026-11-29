@@ -820,10 +820,24 @@ as before, and records a file it finds, so the next lookup is instant. The
 read key needs list access for the sync.
 
 The admin shows whether a song can be listened along (the Overview and
-Player pages, and the queue): `GET /admin/api/listen/audio/status` reads
-`track_audio`, and for the song playing now with no row it uses the same
-cached HEAD lookup, so a file uploaded since the last sync shows at once. It
-never signs a URL.
+Player pages, the queue, and the track drawer): `GET /admin/api/listen/audio/status` reads
+`track_audio`, and for the first song asked about (the one playing now, or
+the one in the drawer) with no row it uses the same cached HEAD lookup, so a
+file uploaded since the last sync shows at once. It never signs a URL. If the
+bucket cannot be asked, the song shows as having no file.
+
+The Tracks page shows for every track whether a file is recorded in
+`track_audio`, and can filter by it. It never asks the bucket. `audio_state`
+in the response says how to read a track with no record:
+
+- `off`: listen along or the storage is off. The page shows no audio state.
+- `not_synced`: no complete sync is known. No record means "not checked".
+- `ready`: a complete sync is known. No record means "no file". A failed sync
+  after a good one keeps the old records, so the state stays `ready`.
+
+The Missing tab of the Audio files page lists only songs the owner has
+played. The Tracks filter covers every track in the catalog, so the totals
+differ. Both use the same SQL condition.
 
 **Endpoints** (all `Cache-Control: no-store`, same origin, outside `v1Routes`
 so the MCP server cannot reach them):
@@ -1063,8 +1077,8 @@ it works behind Cloudflare and on several replicas. Only `POST /mcp` is used
   `audio_profile` (range), `recent_playlists` (limit), `top_playlists` (limit).
   None returns lyrics; the public now-playing lyrics are not reachable from MCP.
 - **Admin tools** (read-only unless noted): `admin_overview`, `admin_spotify_status`,
-  `admin_history` (limit, cursor, q), `admin_tracks` (q, status, lyrics, sort, order,
-  limit, offset), `admin_track` (id), `admin_track_lyrics` (id, synced),
+  `admin_history` (limit, cursor, q), `admin_tracks` (q, status, lyrics, audio, sort,
+  order, limit, offset), `admin_track` (id), `admin_track_lyrics` (id, synced),
   `admin_search_lyrics` (q, limit), `admin_translation_queue`,
   `admin_requeue_translation` (id), `admin_lyrics_queue`, `admin_requeue_lyrics`
   (id, replace_manual), `admin_set_lyrics` (id, synced, plain, instrumental)

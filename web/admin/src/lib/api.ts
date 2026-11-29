@@ -42,7 +42,6 @@ import type {
 	TrackLyrics,
 	TranslationQueue,
 	LyricsQueue,
-	TrackRow,
 	TrackSort,
 	Playlist,
 	PlayBody,
@@ -56,7 +55,7 @@ import type {
 	V1List
 } from './types';
 import type { McpSettings, McpSettingsUpdate, McpTokenCreated } from './mcp';
-import type { AudioFilter } from './listenAudio';
+import type { AudioFilter, TracksList } from './listenAudio';
 import type { LrcLineError } from './lrc';
 
 export const ADMIN_API = '/admin/api';
@@ -326,7 +325,7 @@ export const api = {
 			offset?: number;
 		},
 		{ signal }: Signal = {}
-	) => request<OffsetList<TrackRow>>(`${ADMIN_API}/tracks`, { query: q, signal }),
+	) => request<TracksList>(`${ADMIN_API}/tracks`, { query: q, signal }),
 	track: (id: string, { signal }: Signal = {}) =>
 		request<TrackAdminDetail>(`${ADMIN_API}/tracks/${encodeURIComponent(id)}`, { signal }),
 	trackLyrics: (id: string, { synced = false, signal }: Signal & { synced?: boolean } = {}) =>

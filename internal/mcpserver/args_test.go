@@ -61,6 +61,7 @@ func TestArgumentValidation(t *testing.T) {
 		{"admin q too long", "admin_history", map[string]any{"q": long(201)}},
 		{"admin status unknown", "admin_tracks", map[string]any{"status": "deleted"}},
 		{"admin lyrics unknown", "admin_tracks", map[string]any{"lyrics": "none"}},
+		{"admin audio unknown", "admin_tracks", map[string]any{"audio": "none"}},
 		{"admin sort unknown", "admin_tracks", map[string]any{"sort": "plays; DROP TABLE"}},
 		{"admin order unknown", "admin_artists", map[string]any{"order": "up"}},
 		{"admin offset negative", "admin_playlists", map[string]any{"offset": -1}},

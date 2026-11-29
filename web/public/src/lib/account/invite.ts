@@ -1,4 +1,4 @@
-// Clerk invitation links on /listen (pure; tested by scripts/check-listen.mjs).
+// Clerk invitation links on /listen (pure; tested by scripts/check-invite.mjs).
 // Clerk sends invitees to /listen?__clerk_status=sign_up&__clerk_ticket=...;
 // "complete" or "sign_in" means the invite was already used, or the email
 // already has an account.

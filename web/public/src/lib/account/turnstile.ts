@@ -1,6 +1,6 @@
 // Cloudflare Turnstile for "Request an invite". The script loads once, on
 // demand (only when the form opens and the server has a site key).
-// turnstileTheme is pure and tested by scripts/check-listen.mjs.
+// turnstileTheme is pure and tested by scripts/check-invite.mjs.
 
 const SCRIPT_URL = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
 

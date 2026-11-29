@@ -11,6 +11,7 @@ import type { Clerk } from '@clerk/clerk-js';
 import { goto } from '$app/navigation';
 import { ApiError, errorMessage } from '../api';
 import { fetchListenConfig, fetchListenMe } from './api';
+import { listenInvite } from './invite.svelte';
 import type { ListenMe } from './types';
 import {
 	LISTEN_PATH,
@@ -278,6 +279,7 @@ class ListenAuth {
 		if (epoch !== this.#epoch) return; // someone else now, or signed out
 		if (res.ok) {
 			this.me = res.me;
+			listenInvite.accepted(res.me.email); // the token is done
 			this.status = 'allowed';
 			this.error = null;
 			return;

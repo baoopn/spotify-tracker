@@ -2,8 +2,10 @@
 	import type { Snippet } from 'svelte';
 	import BrandIcon from '../BrandIcon.svelte';
 	import ClerkMount from './ClerkMount.svelte';
+	import ListenInvite from './ListenInvite.svelte';
 	import RequestInvite from './RequestInvite.svelte';
 	import { listenAuth } from '#lib/listen/auth.svelte.js';
+	import { listenInvite } from '#lib/listen/invite.svelte.js';
 	import { browser } from '$app/env';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
@@ -35,7 +37,22 @@
 	$effect(() => {
 		if (step === 'strip') stripInvite();
 	});
+
+	// Access is known, so an invite link (#invite=) has something to say.
+	const settled = $derived(
+		status === 'allowed' ||
+			status === 'forbidden' ||
+			(status === 'signed-out' && !!listenAuth.clerk)
+	);
+
+	/** An invite link pasted into an open /listen tab only changes the hash. */
+	function onHashChange() {
+		// eslint-disable-next-line svelte/no-navigation-without-resolve -- same page, hash removed
+		listenInvite.capture((url) => void goto(url, { replace: true, reset: false }));
+	}
 </script>
+
+<svelte:window onhashchange={onHashChange} />
 
 {#snippet chip(text: string, spot: string)}
 	<p class="chip label" style:--chip="var({spot})">
@@ -83,6 +100,27 @@
 				Keep using this account
 			</button>
 		</div>
+	</section>
+{:else if settled && listenInvite.pending && !(ticket && !signedIn)}
+	<ListenInvite />
+{:else if settled && listenInvite.invalid}
+	<section class="border-t border-ink pt-8" aria-labelledby="listen-ended-h">
+		{@render chip('Link ended', '--spot-rose')}
+		<div role="alert">
+			<h2
+				id="listen-ended-h"
+				class="mt-5 font-display text-3xl font-semibold tracking-tight sm:text-4xl"
+			>
+				This invite link doesn't work any more
+			</h2>
+			<p class="mt-2 max-w-xl text-ink-soft">
+				It may have been used already, cancelled, or run out. Ask Bao for a new one.
+				{#if !signedIn}Used it yourself? Sign in with that email.{/if}
+			</p>
+		</div>
+		<button type="button" class="btn btn-primary mt-6" onclick={() => listenInvite.forget()}>
+			{signedIn ? 'Continue' : 'Sign in'}
+		</button>
 	</section>
 {:else if status === 'allowed'}
 	{@render children()}

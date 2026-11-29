@@ -10,6 +10,12 @@ import {
 	ticketStep
 } from '../src/lib/account/invite.ts';
 import {
+	claimProblem,
+	parseInviteHash,
+	parseSavedInvite,
+	sameEmail
+} from '../src/lib/account/invite-link.ts';
+import {
 	afterSignIn,
 	safeRedirect,
 	signInHref,
@@ -89,9 +95,56 @@ assert.equal(signInTarget('/sign-in', '?redirect_url=%2F'), '/sign-in?redirect_u
 	assert.equal(ticketStep('?a=1', here), 'none');
 }
 
+// Invite links (#invite=<token>): never mistaken for #request or Clerk's hash routes.
+{
+	const token = 'AbC_-123'.repeat(5) + 'xyz'; // 43 base64url characters, like the real ones
+	assert.deepEqual(parseInviteHash(`#invite=${token}`), { token });
+	assert.deepEqual(parseInviteHash(`#invite=${token}&utm=x`), { token }, 'extras ignored');
+	for (const bad of ['', 'short', `${token}<b>`, `${token}%20`, 'x'.repeat(200)]) {
+		assert.deepEqual(parseInviteHash(`#invite=${bad}`), { token: null }, `refused: ${bad}`);
+	}
+	for (const other of ['', '#', '#request', '#invite', '#invites=x', '#/factor-one', '#history']) {
+		assert.equal(parseInviteHash(other), null, `not an invite: ${other}`);
+	}
+
+	const saved = { token, email: 'friend@example.com' };
+	assert.deepEqual(parseSavedInvite(JSON.stringify(saved)), saved);
+	assert.deepEqual(parseSavedInvite(JSON.stringify({ token })), { token, email: null });
+	assert.deepEqual(parseSavedInvite(JSON.stringify({ token, email: 7 })), { token, email: null });
+	for (const bad of [null, '', '{', 'null', '[]', '"x"', '{"token":"<x>"}']) {
+		assert.equal(parseSavedInvite(bad), null, `not a saved invite: ${bad}`);
+	}
+
+	assert.equal(sameEmail(' A@example.com', 'a@example.com'), true);
+	assert.equal(sameEmail('a@example.com', 'b@example.com'), false);
+	assert.equal(sameEmail(null, null), false, 'no email is nobody');
+
+	const kind = (/** @type {number} */ status, code = '', fields = {}) =>
+		claimProblem(status, code, 'msg', fields).kind;
+	assert.equal(kind(410, 'link_invalid'), 'link');
+	assert.equal(kind(409, 'email_not_usable'), 'email');
+	assert.equal(kind(422, 'validation', { email: 'x' }), 'email');
+	assert.equal(kind(422, 'validation', { turnstile: 'x' }), 'check');
+	assert.equal(kind(422, 'validation', { token: 'x' }), 'form');
+	assert.equal(kind(503, 'turnstile_unavailable'), 'check');
+	assert.equal(kind(503, 'listen_unavailable'), 'form');
+	assert.equal(kind(429, 'rate_limited'), 'form');
+	assert.equal(kind(404, 'listen_disabled'), 'form');
+	assert.equal(claimProblem(0, 'network', 'No network.').text, 'No network.');
+	assert.ok(claimProblem(500, '', '').text, 'always says something');
+}
+
+// The invite leaves the URL before the app starts, and the token goes nowhere else.
+{
+	const read = (/** @type {string} */ f) => readFileSync(new URL(f, import.meta.url), 'utf8');
+	assert.match(read('../src/hooks.client.ts'), /^listenInvite\.start\(\);$/m);
+	const store = read('../src/lib/listen/invite.svelte.ts');
+	assert.doesNotMatch(store, /console\.|sendBeacon|localStorage|URLSearchParams/);
+}
+
 // Kit's replaceState (3.1) leaves page.url alone, so a screen that follows
 // page.url never changes: URL clean-ups must use goto.
-for (const f of ['ListenGate.svelte', 'ClerkMount.svelte']) {
+for (const f of ['ListenGate.svelte', 'ListenInvite.svelte', 'ClerkMount.svelte']) {
 	const url = new URL(`../src/lib/components/listen/${f}`, import.meta.url);
 	assert.doesNotMatch(readFileSync(url, 'utf8'), /replaceState\(/, `${f}: use goto`);
 }

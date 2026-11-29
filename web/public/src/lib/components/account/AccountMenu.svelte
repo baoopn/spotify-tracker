@@ -1,18 +1,18 @@
 <script lang="ts">
 	import { onMount, tick } from 'svelte';
 	import { resolve } from '$app/paths';
-	import { initials } from '#lib/account/redirect.js';
+	import { page } from '$app/state';
+	import { SIGN_IN_PATH, initials, signInHref } from '#lib/account/redirect.js';
 	import { listenAuth } from '#lib/listen/auth.svelte.js';
 
 	// Header account control. Renders nothing while listen along is off, and
-	// loads Clerk on / only for a likely session or a Sign in click.
+	// loads Clerk on / only for a likely session. Sign in is a plain link.
 	onMount(() => {
 		void listenAuth.peek();
 	});
 
 	const menuId = $props.id();
 	let open = $state(false);
-	let signingIn = $state(false);
 	let button = $state<HTMLButtonElement | null>(null);
 	let menu = $state<HTMLDivElement | null>(null);
 
@@ -22,16 +22,12 @@
 	const pending = $derived(
 		!profile && (status === 'idle' || status === 'loading' || status === 'checking')
 	);
-	const label = $derived(profile?.name || profile?.email || 'Account');
-
-	async function signIn() {
-		signingIn = true;
-		try {
-			await listenAuth.openSignIn();
-		} finally {
-			signingIn = false;
-		}
+	/** Failed: the menu opens again to say so. */
+	async function signOut() {
+		if (!(await listenAuth.signOut()) && listenAuth.profile) await show();
 	}
+
+	const label = $derived(profile?.name || profile?.email || 'Account');
 
 	function items(): HTMLElement[] {
 		return menu ? [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')] : [];
@@ -88,7 +84,7 @@
 
 {#if listenAuth.enabled}
 	{#if profile}
-		<div class="relative">
+		<div class="sm:relative">
 			<button
 				bind:this={button}
 				type="button"
@@ -117,13 +113,16 @@
 					role="menu"
 					tabindex="-1"
 					aria-label="Account"
-					class="print absolute top-[calc(100%+0.5rem)] right-0 z-40 w-64 max-w-[calc(100vw-2rem)] rounded-brand bg-paper-2 p-1.5"
+					class="print absolute top-[calc(100%-0.5rem)] right-0 z-40 w-64 max-w-[calc(100vw-2rem)] rounded-brand bg-paper-2 p-1.5 sm:top-[calc(100%+0.5rem)]"
 					onkeydown={onMenuKey}
 				>
 					<div class="border-b border-rule px-3 pt-2 pb-2.5" role="presentation">
 						{#if profile.name}<p class="truncate font-semibold">{profile.name}</p>{/if}
 						<p class="truncate text-sm text-ink-soft">{profile.email}</p>
 					</div>
+					{#if listenAuth.signOutError}
+						<p class="px-3 py-2 text-sm text-ink-soft" role="alert">{listenAuth.signOutError}</p>
+					{/if}
 					{#if status === 'allowed'}
 						<a role="menuitem" class="item" href={resolve('/listen')} onclick={() => close(false)}
 							>Listen along</a
@@ -146,21 +145,34 @@
 						class="item"
 						onclick={() => run(() => listenAuth.openUserProfile())}>Manage profile</button
 					>
-					<button
-						type="button"
-						role="menuitem"
-						class="item"
-						onclick={() => run(() => listenAuth.signOut())}>Sign out</button
+					<button type="button" role="menuitem" class="item" onclick={() => run(signOut)}
+						>Sign out</button
 					>
 				</div>
 			{/if}
 		</div>
 	{:else if pending}
 		<span class="skeleton block size-11 rounded-full!" aria-hidden="true"></span>
-	{:else}
-		<button type="button" class="btn btn-secondary" onclick={signIn} disabled={signingIn}>
-			{signingIn ? 'Loading…' : 'Sign in'}
-		</button>
+	{:else if page.url.pathname !== SIGN_IN_PATH}
+		<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- a site path (no base) -->
+		<a
+			class="btn btn-secondary max-[23rem]:w-11 max-[23rem]:min-w-11 max-[23rem]:px-0"
+			href={signInHref(page.url.pathname + page.url.search)}
+		>
+			<svg
+				viewBox="0 0 24 24"
+				class="hidden size-5 shrink-0 max-[23rem]:block"
+				fill="none"
+				stroke="currentColor"
+				stroke-width="1.75"
+				stroke-linecap="round"
+				stroke-linejoin="round"
+				aria-hidden="true"
+			>
+				<path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4M10 8l4 4-4 4M14 12H4" />
+			</svg>
+			<span class="max-[23rem]:sr-only">Sign in</span>
+		</a>
 	{/if}
 {/if}
 

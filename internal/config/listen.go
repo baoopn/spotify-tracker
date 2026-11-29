@@ -152,6 +152,24 @@ type Turnstile struct {
 	SecretKey string `env:"TURNSTILE_SECRET_KEY,unset"`
 }
 
+// validate refuses a half-configured Turnstile, and (outside development) a
+// PUBLIC_URL without a host: replies could not be checked for our site.
+func (t Turnstile) validate(dev bool, publicURL string) error {
+	site, secret := strings.TrimSpace(t.SiteKey) != "", strings.TrimSpace(t.SecretKey) != ""
+	switch {
+	case site && !secret:
+		return fmt.Errorf("Turnstile is partly configured: set TURNSTILE_SECRET_KEY")
+	case secret && !site:
+		return fmt.Errorf("Turnstile is partly configured: set TURNSTILE_SITE_KEY")
+	case !site || dev:
+		return nil
+	}
+	if u, err := url.Parse(publicURL); err != nil || u.Hostname() == "" {
+		return fmt.Errorf("PUBLIC_URL must be an absolute URL when Turnstile is on")
+	}
+	return nil
+}
+
 // Enabled reports whether both keys are set.
 func (t Turnstile) Enabled() bool {
 	return strings.TrimSpace(t.SiteKey) != "" && strings.TrimSpace(t.SecretKey) != ""

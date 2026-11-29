@@ -7,7 +7,7 @@
 	import PlayerQueue from './PlayerQueue.svelte';
 	import PlayerTransport from './PlayerTransport.svelte';
 	import AudioStatusBadge from '../AudioStatusBadge.svelte';
-	import { statusIds } from '#lib/audioStatus.js';
+	import { audioShown, statusIds } from '#lib/audioStatus.js';
 	import { audioStatusQuery } from '#lib/listenAudio.js';
 	import { api, errorMessage } from '#lib/api.js';
 	import { ManualRefetch } from '#lib/manual-refetch.svelte.js';
@@ -169,7 +169,7 @@
 				</div>
 				{#if st}
 					<PlayerTransport {ctl} {st} />
-					{#if item && audio.data?.listen_enabled}
+					{#if item && audio.data && audioShown(audio.data)}
 						<div><AudioStatusBadge status={audio.data.data[item.id]} enabled /></div>
 					{/if}
 					{#if item}

@@ -8,10 +8,10 @@ import (
 	"log/slog"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/baoopn/spotify-tracker/internal/domain"
 	"github.com/baoopn/spotify-tracker/internal/store"
 )
 
@@ -157,35 +157,27 @@ func TestAudioStatusOff(t *testing.T) {
 	}
 }
 
-func TestOverviewAudio(t *testing.T) {
-	rows := &fakeAudioRows{rows: map[string]store.TrackAudio{audioID1: {TrackID: audioID1, Ext: "mp3"}}}
-	a := &API{Deps: Deps{Log: slog.New(slog.DiscardHandler), Listen: ListenInfo{Enabled: true, AudioConfigured: true}},
-		audioStatusStore: rows}
-	ctx := context.Background()
-	np := func(id string) *domain.NowPlaying {
-		return &domain.NowPlaying{Track: &domain.TrackView{Track: domain.Track{ID: id}}}
+// After a storage error the bucket is left alone for 30 s.
+func TestAudioStatusBackoff(t *testing.T) {
+	check := &fakeChecker{err: errors.New("storage answered 500")}
+	now := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	a := &API{Deps: Deps{Log: slog.New(slog.DiscardHandler), Listen: ListenInfo{Enabled: true, AudioConfigured: true}, AudioCheck: check},
+		audioStatusStore: &fakeAudioRows{}, now: func() time.Time { return now }}
+	ask := func(id string) bool {
+		out, err := a.audioStatus(context.Background(), []string{id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out[id].Available
 	}
-	if v := a.overviewAudio(ctx, np(audioID1)); v == nil || !v.Available {
-		t.Errorf("with file = %+v", v)
+	ask(audioID1)
+	check.err, check.found = nil, map[string]string{audioID1: "mp3", audioID2: "mp3"}
+	now = now.Add(29 * time.Second)
+	if ask(audioID1) || ask(audioID2) || len(check.asked) != 1 {
+		t.Errorf("asked within 30 s: %v", check.asked)
 	}
-	if v := a.overviewAudio(ctx, np(audioID2)); v == nil || v.Available {
-		t.Errorf("without file = %+v", v)
-	}
-	if a.overviewAudio(ctx, nil) != nil || a.overviewAudio(ctx, &domain.NowPlaying{}) != nil {
-		t.Error("nothing playing is not null")
-	}
-	rows.err = errors.New("db down")
-	if a.overviewAudio(ctx, np(audioID1)) != nil {
-		t.Error("error is not null")
-	}
-	rows.err = nil
-	a.Listen.Enabled = false
-	if a.overviewAudio(ctx, np(audioID1)) != nil {
-		t.Error("listen off is not null")
-	}
-	// Storage off: available false, not null.
-	a.Listen = ListenInfo{Enabled: true}
-	if raw, _ := json.Marshal(a.overviewAudio(ctx, np(audioID1))); string(raw) != `{"available":false}` {
-		t.Errorf("storage off json = %s", raw)
+	now = now.Add(time.Second)
+	if !ask(audioID1) || len(check.asked) != 2 {
+		t.Errorf("not asked after 30 s: %v", check.asked)
 	}
 }

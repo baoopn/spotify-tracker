@@ -194,12 +194,16 @@
 		position: fixed;
 		inset: auto;
 		top: 5rem;
+		/* Short screens scroll inside the panel. */
+		max-height: calc(100dvh - 6rem);
+		overflow-y: auto;
 		right: max(1rem, calc((100vw - 72rem) / 2 + 1.5rem));
 		box-shadow: 4px 4px 0 var(--ink);
 	}
 	@media (min-width: 40rem) {
 		.panel {
 			top: 6.25rem;
+			max-height: calc(100dvh - 7.25rem);
 		}
 	}
 </style>

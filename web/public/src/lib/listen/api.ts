@@ -6,6 +6,7 @@ import type {
 	ListenAudio,
 	ListenConfig,
 	ListenHistoryPage,
+	ListenLinkClaimInput,
 	ListenMe,
 	ListenPresence,
 	ListenProgress,
@@ -19,7 +20,8 @@ export const LISTEN_API = {
 	progress: '/api/v1/listen/progress',
 	presence: '/api/v1/listen/presence',
 	history: '/api/v1/listen/history',
-	requests: '/api/v1/listen/requests'
+	requests: '/api/v1/listen/requests',
+	linkClaim: '/api/v1/listen/links/claim'
 } as const;
 
 export const HISTORY_LIMIT = 50;
@@ -137,4 +139,9 @@ export async function fetchListenHistory(
 /** Ask Bao for an invite. Valid input always gets 202, whoever sends it. */
 export async function postListenRequest(body: ListenRequestInput): Promise<void> {
 	await call(LISTEN_API.requests, null, undefined, { method: 'POST', body, noData: true });
+}
+
+/** Claim an invite link for an email. The token travels in the body only. */
+export async function postListenLinkClaim(body: ListenLinkClaimInput): Promise<void> {
+	await call(LISTEN_API.linkClaim, null, undefined, { method: 'POST', body, noData: true });
 }

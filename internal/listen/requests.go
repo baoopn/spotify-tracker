@@ -3,7 +3,6 @@ package listen
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/mail"
 	"strings"
@@ -25,14 +24,8 @@ const (
 	RequestMessageMax = 500 // runes
 	RequestsPerHour   = 3   // per client IP
 	MaxPendingRequest = 100
-	requestWindow     = time.Hour
 	alertTimeout      = 30 * time.Second
 )
-
-// ErrRateLimited means the client sent too many requests this hour.
-type ErrRateLimited struct{ RetryAfter time.Duration }
-
-func (e ErrRateLimited) Error() string { return "too many listen requests" }
 
 // NormalizeEmail trims and lower-cases an email address and reports whether
 // it is a bare address of at most 254 characters (the invite rule).
@@ -77,11 +70,6 @@ type RequestInput struct {
 	RemoteIP       string
 }
 
-// turnstileVerifier checks Turnstile tokens (implemented by *Turnstile).
-type turnstileVerifier interface {
-	Verify(ctx context.Context, token, remoteIP string) error
-}
-
 // requestStore stores requests and audits (implemented by *store.Store).
 type requestStore interface {
 	SubmitListenRequest(ctx context.Context, n store.NewListenRequest, maxPending int) (store.ListenRequest, bool, error)
@@ -94,72 +82,42 @@ type mailer interface {
 	Send(ctx context.Context, to []string, e notify.Email) error
 }
 
-// rateKV counts requests per client and window (Redis; tests replace it).
-type rateKV interface {
-	incr(ctx context.Context, key string, ttl time.Duration) (int64, error)
-}
-
-type redisRate struct{ rdb *redis.Client }
-
-func (r redisRate) incr(ctx context.Context, key string, ttl time.Duration) (int64, error) {
-	pipe := r.rdb.TxPipeline()
-	n := pipe.Incr(ctx, key)
-	pipe.Expire(ctx, key, ttl)
-	if _, err := pipe.Exec(ctx); err != nil {
-		return 0, err
-	}
-	return n.Val(), nil
-}
-
 // Requests handles "Request an invite": rate limit, storage, audit and the
 // alert email.
 type Requests struct {
 	db     requestStore
-	rate   rateKV
+	gate   gate
 	mail   mailer // nil: no alert
 	email  func(r store.ListenRequest) notify.Email
 	log    *slog.Logger
-	now    func() time.Time
 	goFunc func(func()) // runs the alert (tests run it inline)
-	// turnstile checks the Turnstile token; nil when Turnstile is off.
-	turnstile turnstileVerifier
 }
 
 // WithTurnstile turns the Turnstile check on (v must not be a typed nil).
 func (q *Requests) WithTurnstile(v turnstileVerifier) *Requests {
-	q.turnstile = v
+	q.gate.turnstile = v
 	return q
 }
 
 // NewRequests builds the request handler. mail may be nil; email builds the
 // alert for a new request.
 func NewRequests(db requestStore, rdb *redis.Client, mail mailer, email func(store.ListenRequest) notify.Email, log *slog.Logger) *Requests {
-	return &Requests{db: db, rate: redisRate{rdb}, mail: mail, email: email, log: log, now: time.Now,
+	return &Requests{db: db, gate: newGate(rdb), mail: mail, email: email, log: log,
 		goFunc: func(f func()) { go f() }}
 }
 
 // Submit stores a request. It answers ErrRateLimited after RequestsPerHour
-// requests from one client in the current hour, and the Turnstile errors
-// (ErrTurnstileFailed, ErrTurnstileUnavailable) when the check is on. Every other outcome (a new
+// verified requests from one client in the current hour (or too many
+// attempts), and the Turnstile errors (ErrTurnstileFailed,
+// ErrTurnstileUnavailable) when the check is on. Every other outcome (a new
 // request, an update of the pending one, too many pending) returns nil, so
 // callers cannot learn anything about the email.
 func (q *Requests) Submit(ctx context.Context, in RequestInput) error {
-	now := q.now()
-	window := now.Truncate(requestWindow)
-	key := redisx.KeyListenRequestRatePrefix + in.ClientHash + ":" + fmt.Sprint(window.Unix())
-	n, err := q.rate.incr(ctx, key, requestWindow)
+	// Before anything is stored.
+	err := q.gate.pass(ctx, redisx.KeyListenRequestRatePrefix, RequestsPerHour,
+		visitor{hash: in.ClientHash, token: in.TurnstileToken, ip: in.RemoteIP})
 	if err != nil {
-		return fmt.Errorf("listen request rate limit: %w", err)
-	}
-	if n > RequestsPerHour {
-		return ErrRateLimited{RetryAfter: window.Add(requestWindow).Sub(now)}
-	}
-	// After the rate limit, so a flood never reaches Cloudflare; before
-	// anything is stored.
-	if q.turnstile != nil {
-		if err := q.turnstile.Verify(ctx, in.TurnstileToken, in.RemoteIP); err != nil {
-			return err
-		}
+		return err
 	}
 	nr := store.NewListenRequest{Name: in.Name, Email: in.Email}
 	if in.Message != "" {

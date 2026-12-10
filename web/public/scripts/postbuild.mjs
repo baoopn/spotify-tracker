@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const buildDir = fileURLToPath(new URL('../build/', import.meta.url));
 writeFileSync(`${buildDir}.gitkeep`, '');
 
-for (const file of ['index.html', '404.html']) {
+for (const file of ['index.html', '404.html', 'privacy.html', 'terms.html']) {
 	const path = `${buildDir}${file}`;
 	if (!existsSync(path)) {
 		console.error(`postbuild: missing build/${file}`);

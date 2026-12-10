@@ -51,8 +51,33 @@ func New(dist fs.FS, opts Options) *Site {
 	if nf, err := fs.ReadFile(dist, "404.html"); err == nil {
 		s.nf = nf
 	}
-	s.csp = BuildCSP(append(append([]byte{}, idx...), s.nf...), opts.ExtraCSP)
+	s.csp = BuildCSP(allHTML(dist, idx), opts.ExtraCSP)
 	return s
+}
+
+// allHTML joins index (as served) and every other prerendered page in dist,
+// so the CSP allows each page's own inline bootstrap script.
+func allHTML(dist fs.FS, index []byte) []byte {
+	out := append([]byte{}, index...)
+	_ = fs.WalkDir(dist, ".", func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil //nolint:nilerr // skip unreadable entries
+		}
+		if d.IsDir() {
+			if p == "_app" {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if p == "index.html" || !strings.HasSuffix(p, ".html") {
+			return nil
+		}
+		if b, err := fs.ReadFile(dist, p); err == nil {
+			out = append(out, b...)
+		}
+		return nil
+	})
+	return out
 }
 
 func (s *Site) html(w http.ResponseWriter, status int, body []byte) {

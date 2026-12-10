@@ -13,6 +13,7 @@
 	import { live } from '#lib/live.svelte.js';
 	import { NOW_POLL_MS, nowPlayingQuery } from '#lib/queries.js';
 	import { CONTACT_URL } from '#lib/links.js';
+	import { resolve } from '$app/paths';
 
 	const queryClient = useQueryClient();
 	onMount(() => live.start(queryClient));
@@ -43,6 +44,7 @@
 
 <svelte:head>
 	<title>What Bao is listening to</title>
+	<link rel="canonical" href="https://listening.baoopn.com/" />
 </svelte:head>
 
 <main id="main" class="flex-1 pb-16">
@@ -101,6 +103,14 @@
 		<a
 			href={CONTACT_URL}
 			class="link flex min-h-11 items-center rounded-[8px] text-sm font-medium text-ink">Contact</a
+		>
+		<a
+			href={resolve('/privacy')}
+			class="link flex min-h-11 items-center rounded-[8px] text-sm font-medium text-ink">Privacy</a
+		>
+		<a
+			href={resolve('/terms')}
+			class="link flex min-h-11 items-center rounded-[8px] text-sm font-medium text-ink">Terms</a
 		>
 		<SiteCredit />
 	</div>

@@ -50,7 +50,9 @@ func publicSiteOptions(cfg config.API) staticsite.Options {
 		if origin := cfg.Listen.Origin(); origin != "" {
 			listenPage["media-src"] = origin // audio plays on /listen only
 		}
-		opts.PageCSP = map[string]map[string]string{"listen.html": listenPage, "index.html": clerkPage(), "sign-in.html": clerkPage()}
+		// Every page with the header's account menu may load Clerk.
+		opts.PageCSP = map[string]map[string]string{"listen.html": listenPage, "index.html": clerkPage(), "sign-in.html": clerkPage(),
+			"privacy.html": clerkPage(), "terms.html": clerkPage()}
 	}
 	return opts
 }

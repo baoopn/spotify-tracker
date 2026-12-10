@@ -58,6 +58,8 @@ func TestIndexPageCSP(t *testing.T) {
 			"index.html":   {Data: []byte("<script>home()</script>")},
 			"listen.html":  {Data: []byte("<script>listen()</script>")},
 			"sign-in.html": {Data: []byte("<script>signIn()</script>")},
+			"privacy.html": {Data: []byte("<script>privacy()</script>")},
+			"terms.html":   {Data: []byte("<script>terms()</script>")},
 		}, publicSiteOptions(cfg))
 	}
 	csp := func(s *staticsite.Site, path string) map[string]string {
@@ -83,7 +85,7 @@ func TestIndexPageCSP(t *testing.T) {
 		t.Errorf("/ = %v", home)
 	}
 	// Clerk's protection hosts, on / and /listen alike.
-	for _, page := range []string{"/", "/listen", "/sign-in"} {
+	for _, page := range []string{"/", "/listen", "/sign-in", "/privacy", "/terms"} {
 		got := csp(on, page)
 		if !strings.Contains(got["script-src"], "https://*.protect.clerk.com") || !strings.Contains(got["frame-src"], "https://*.protect.clerk.com") ||
 			!strings.Contains(got["connect-src"], "https://*.protect.clerk.com:*") {
